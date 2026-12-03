@@ -307,7 +307,8 @@
     const progressFill = $("#progressFill"), progressPercent = $("#progressPercent"), progressStatus = $("#progressStatus");
     let engine = null, isReady = false, isGenerating = false, usingFallback = false, toastTimer;
     let promptFocused = false;
-    let viewportHeightBeforeKeyboard = window.visualViewport?.height || window.innerHeight;
+    let keyboardWasOpen = false, restoredHeight = 0;
+    let viewportHeightBeforeKeyboard = Math.max(window.visualViewport?.height || 0, window.innerHeight);
     let savedMessages = loadMessages(), systemPrompt = localStorage.getItem(STORE.system) ?? "";
 
     function loadMessages() { try { const value = JSON.parse(localStorage.getItem(STORE.messages)); return Array.isArray(value) ? value : []; } catch { return []; } }
@@ -460,18 +461,28 @@
       if (keyboardOpen) {
         document.documentElement.style.setProperty("--visual-height", height + "px");
         document.documentElement.style.setProperty("--visual-top", Math.max(0, viewport.offsetTop) + "px");
+        keyboardWasOpen = true;
+        restoredHeight = 0;
+      } else if (keyboardWasOpen) {
+        restoredHeight = Math.max(viewportHeightBeforeKeyboard, window.innerHeight, height);
+        document.documentElement.style.setProperty("--visual-height", restoredHeight + "px");
+        document.documentElement.style.setProperty("--visual-top", "0px");
+        keyboardWasOpen = false;
+      } else if (restoredHeight) {
+        document.documentElement.style.setProperty("--visual-height", restoredHeight + "px");
+        document.documentElement.style.setProperty("--visual-top", "0px");
       } else {
         document.documentElement.style.removeProperty("--visual-height");
         document.documentElement.style.removeProperty("--visual-top");
       }
       $(".app").classList.toggle("keyboard-open", keyboardOpen);
       if (keyboardOpen) requestAnimationFrame(() => { thread.scrollTop = thread.scrollHeight; });
-      if (!promptFocused) viewportHeightBeforeKeyboard = height;
+      if (!promptFocused) viewportHeightBeforeKeyboard = Math.max(height, window.innerHeight, restoredHeight);
     }
 
     $("#composerForm").addEventListener("submit", (event) => { event.preventDefault(); sendMessage(promptInput.value); });
     promptInput.addEventListener("input", () => { resizeInput(); updateSendState(); });
-    promptInput.addEventListener("focus", () => { promptFocused = true; viewportHeightBeforeKeyboard = window.visualViewport?.height || window.innerHeight; setTimeout(syncKeyboardViewport, 80); });
+    promptInput.addEventListener("focus", () => { promptFocused = true; viewportHeightBeforeKeyboard = Math.max(window.visualViewport?.height || 0, window.innerHeight); setTimeout(syncKeyboardViewport, 80); });
     promptInput.addEventListener("blur", () => { promptFocused = false; syncKeyboardViewport(); setTimeout(syncKeyboardViewport, 180); });
     promptInput.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (!sendBtn.disabled) sendMessage(promptInput.value); } });
     $("#instructionsBtn").addEventListener("click", openDrawer); $("#closeDrawerBtn").addEventListener("click", closeDrawer);
@@ -484,7 +495,13 @@
     window.visualViewport?.addEventListener("resize", syncKeyboardViewport);
     window.visualViewport?.addEventListener("scroll", syncKeyboardViewport);
     window.addEventListener("resize", syncKeyboardViewport);
-    window.addEventListener("orientationchange", () => setTimeout(syncKeyboardViewport, 200));
+    window.addEventListener("orientationchange", () => {
+      keyboardWasOpen = false; restoredHeight = 0;
+      document.documentElement.style.removeProperty("--visual-height");
+      document.documentElement.style.removeProperty("--visual-top");
+      $(".app").classList.remove("keyboard-open");
+      setTimeout(syncKeyboardViewport, 200);
+    });
 
     renderHistory();
     syncKeyboardViewport();
