@@ -300,14 +300,22 @@
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script type="module">
-    const MODEL_PRIMARY = "Qwen2.5-1.5B-Instruct-q4f16_1-MLC";
-    const MODEL_FALLBACK = "Qwen2.5-0.5B-Instruct-q4f16_1-MLC";
-    const DEFAULT_SYSTEM = "You are Fellow, a helpful, clear, and thoughtful assistant. Be accurate, direct, and friendly. If you are unsure, say so.";
+    const MODEL_PRIMARY = "Qwen3-4B-q4f16_1-MLC";
+    const MODEL_BALANCED = "Qwen3-1.7B-q4f16_1-MLC";
+    const MODEL_QUICK = "Qwen2.5-0.5B-Instruct-q4f16_1-MLC";
+    const MODEL_NAMES = {
+      [MODEL_PRIMARY]: "Qwen3 · 4B",
+      [MODEL_BALANCED]: "Qwen3 · 1.7B",
+      [MODEL_QUICK]: "Qwen2.5 · 0.5B"
+    };
+    const modelNameFor = (modelId) => MODEL_NAMES[modelId] || "Local model";
+    const smallerModelFor = (modelId) => modelId === MODEL_PRIMARY ? MODEL_BALANCED : modelId === MODEL_BALANCED ? MODEL_QUICK : null;
+    const DEFAULT_SYSTEM = "You are Fellow, a capable, thoughtful assistant. Answer the user’s request directly. For complex tasks, reason carefully, check assumptions and edge cases, then give a clear and useful answer. Be accurate, explain uncertainty, and never invent facts, sources, or tool use. Keep the final answer concise and show conclusions with only the necessary explanation.";
     const STORE = { messages:"fellow.messages.v1", system:"fellow.system.v1", theme:"fellow.theme.v1", wasReady:"fellow.engine-ready.v1" };
     const $ = (selector) => document.querySelector(selector);
     const thread = $("#thread"), promptInput = $("#promptInput"), sendBtn = $("#sendBtn");
     const progressFill = $("#progressFill"), progressPercent = $("#progressPercent"), progressStatus = $("#progressStatus");
-    let engine = null, isReady = false, isGenerating = false, usingFallback = false, toastTimer;
+    let engine = null, isReady = false, isGenerating = false, activeModelId = null, toastTimer;
     let savedMessages = loadMessages(), systemPrompt = localStorage.getItem(STORE.system) ?? "";
 
     function loadMessages() { try { const value = JSON.parse(localStorage.getItem(STORE.messages)); return Array.isArray(value) ? value : []; } catch { return []; } }
@@ -342,7 +350,8 @@
     }
     function modelReady(modelId) {
       isReady = true;
-      const modelName = usingFallback ? "Qwen 2.5 · 0.5B" : "Qwen 2.5 · 1.5B";
+      activeModelId = modelId;
+      const modelName = modelNameFor(modelId);
       $("#modelLabel").textContent = modelName + " · Local";
       $("#workspaceModel").textContent = modelName;
       $("#workspaceRuntime").textContent = "Ready · WebGPU";
@@ -355,24 +364,25 @@
       $("#taskText").textContent = "The local model is ready. Prompts and responses stay in this browser; no chat backend is used.";
       updateSendState();
     }
-    function prefersLighterModel() {
-      const memory = Number(navigator.deviceMemory), cores = Number(navigator.hardwareConcurrency);
-      const mobile = navigator.userAgentData?.mobile ?? /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-      return Boolean(mobile) || (Number.isFinite(memory) && memory > 0 && memory <= 4) || (Number.isFinite(cores) && cores > 0 && cores <= 4);
-    }
     async function startModel(modelId, isMemoryFallback = false) {
-      usingFallback = modelId === MODEL_FALLBACK;
-      const modelName = usingFallback ? "Qwen 2.5 · 0.5B" : "Qwen 2.5 · 1.5B";
-      $("#modelLabel").textContent = (usingFallback ? "Loading lighter model" : "Loading full model") + "…";
+      activeModelId = null;
+      const modelName = modelNameFor(modelId);
+      const smallerModel = smallerModelFor(modelId);
+      const loadingLabel = modelId === MODEL_PRIMARY ? "Loading smarter model" : modelId === MODEL_BALANCED ? "Loading balanced model" : "Loading quickest model";
+      $("#modelLabel").textContent = loadingLabel + "…";
       $("#workspaceModel").textContent = modelName;
       $("#workspaceRuntime").textContent = "Initializing";
       $("#modelDot").style.background = "var(--warn)";
       $("#engineProgress").hidden = false;
       $("#taskLabel").textContent = "Local model setup";
-      $("#taskText").textContent = usingFallback && !isMemoryFallback
-        ? "A lighter model was selected automatically for this mobile or lower-memory device, so it can become ready sooner."
-        : usingFallback ? "The full model reached a device resource limit. Fellow is retrying with the smaller model." : "Preparing the larger local model. Its first download depends on your network; later sessions can reuse the browser cache.";
-      setWorkspaceStatus(usingFallback ? "Preparing smaller local model" : "Loading local model", true);
+      $("#taskText").textContent = isMemoryFallback
+        ? `A larger model reached a device resource limit. Fellow is retrying with ${modelName}.`
+        : modelId === MODEL_PRIMARY
+          ? "Preparing Fellow’s most capable local model. Its first download is larger and may take longer; later visits can reuse the browser cache."
+          : modelId === MODEL_BALANCED
+            ? "A balanced local model is selected for mobile or lower-resource devices, improving capability while keeping memory and startup demands lower."
+            : "Starting every device with Fellow’s quickest compact model to keep setup fast and consistent.";
+      setWorkspaceStatus(`Preparing ${modelName}`, true);
       try {
         const webllm = await import("https://esm.run/@mlc-ai/web-llm");
         engine = await webllm.CreateMLCEngine(modelId, {
@@ -380,7 +390,7 @@
             const progress = Number.isFinite(report?.progress) ? report.progress : 0;
             const label = report?.text || (progress > 0 ? "Downloading model files…" : "Preparing your local AI…");
             setProgress(progress, label);
-            if (progress > 0) { $("#modelLabel").textContent = `${usingFallback ? "Lighter model" : "Model setup"} · ${Math.round(progress * 100)}%`; setWorkspaceStatus("Setting up model · " + Math.round(progress * 100) + "%", true); }
+            if (progress > 0) { $("#modelLabel").textContent = `${modelName} · ${Math.round(progress * 100)}%`; setWorkspaceStatus("Setting up model · " + Math.round(progress * 100) + "%", true); }
           }
         });
         try { localStorage.setItem(STORE.wasReady, "1"); } catch {}
@@ -390,19 +400,19 @@
         engine = null; console.error("WebLLM initialization error:", error);
         const message = String(error?.message || error || "");
         const memoryFailure = /memory|allocat|out of memory|oom|gpu.{0,20}(device|buffer|heap)|buffer.{0,20}(size|alloc)|device lost|requestdevice|resource limit|insufficient/i.test(message);
-        if (modelId === MODEL_PRIMARY && memoryFailure) return startModel(MODEL_FALLBACK, true);
-        showInitError(modelId, modelId === MODEL_PRIMARY);
+        if (smallerModel && memoryFailure) return startModel(smallerModel, true);
+        showInitError(modelId, smallerModel);
       }
     }
-    function showInitError(failedModel, offerSmaller) {
+    function showInitError(failedModel, smallerModel) {
       isReady = false; $("#engineProgress").hidden = true; $("#modelDot").style.background = "var(--danger)";
       $("#modelLabel").textContent = "Model needs attention"; $("#workspaceRuntime").textContent = "Setup paused";
       setWorkspaceStatus("Model setup paused", false);
       const errorCard = $("#errorCard");
-      errorCard.innerHTML = `<h2>Couldn’t start the local model</h2><p>${offerSmaller ? "The main model could not initialize. You can retry it or choose the smaller model. Check your internet connection and available device memory." : "The selected model could not initialize. Check WebGPU support, internet access, and available device memory, then retry."}</p><div class="error-actions">${offerSmaller ? '<button class="primary-button" id="trySmallBtn" type="button">Use smaller model</button>' : ""}<button class="secondary-button" id="retryBtn" type="button">Retry</button></div>`;
+      errorCard.innerHTML = `<h2>Couldn’t start the local model</h2><p>${smallerModel ? "This model could not initialize. You can retry it or choose a smaller model. Check WebGPU support, internet access, and available device memory." : "The smallest available model could not initialize. Check WebGPU support, internet access, and available device memory, then retry."}</p><div class="error-actions">${smallerModel ? '<button class="primary-button" id="trySmallBtn" type="button">Use smaller model</button>' : ""}<button class="secondary-button" id="retryBtn" type="button">Retry</button></div>`;
       $("#errorOverlay").hidden = false;
-      $("#retryBtn").addEventListener("click", () => { $("#errorOverlay").hidden = true; startModel(failedModel, failedModel === MODEL_FALLBACK); });
-      const small = $("#trySmallBtn"); if (small) small.addEventListener("click", () => { $("#errorOverlay").hidden = true; startModel(MODEL_FALLBACK, true); });
+      $("#retryBtn").addEventListener("click", () => { $("#errorOverlay").hidden = true; startModel(failedModel); });
+      const small = $("#trySmallBtn"); if (small) small.addEventListener("click", () => { $("#errorOverlay").hidden = true; startModel(smallerModel, true); });
     }
     function modelMessages() {
       const history = savedMessages.slice(-24).map(({ role, content }) => ({ role, content }));
@@ -419,7 +429,10 @@
       $("#taskLabel").textContent = "Current prompt"; $("#taskText").textContent = content;
       $("#workspaceSession").textContent = "Generating response"; setWorkspaceStatus("Generating locally", true);
       try {
-        const stream = await engine.chat.completions.create({ messages:modelMessages(), stream:true, temperature:0.7, max_tokens:1024 });
+        const stream = await engine.chat.completions.create({
+          messages:modelMessages(), stream:true, temperature:0.7, max_tokens:1024,
+          ...(activeModelId?.startsWith("Qwen3-") ? { enable_thinking:false } : {})
+        });
         let answer = "";
         for await (const chunk of stream) {
           const delta = chunk?.choices?.[0]?.delta?.content;
@@ -501,7 +514,7 @@
     } else {
       const returning = localStorage.getItem(STORE.wasReady) === "1";
       if (returning) { progressStatus.textContent = "Warming your cached local model…"; setWorkspaceStatus("Warming cached model", true); }
-      startModel(prefersLighterModel() ? MODEL_FALLBACK : MODEL_PRIMARY, false);
+      startModel(MODEL_QUICK, false);
     }
   </script>
 </body>
