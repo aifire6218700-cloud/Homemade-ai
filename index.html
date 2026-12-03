@@ -456,10 +456,14 @@
     function syncKeyboardViewport() {
       const viewport = window.visualViewport;
       const height = viewport?.height || window.innerHeight;
-      const top = viewport?.offsetTop || 0;
-      document.documentElement.style.setProperty("--visual-height", height + "px");
-      document.documentElement.style.setProperty("--visual-top", top + "px");
-      const keyboardOpen = promptFocused && window.innerWidth <= 820 && viewportHeightBeforeKeyboard - height > 110;
+      const keyboardOpen = promptFocused && window.matchMedia("(max-width: 820px)").matches && Boolean(viewport) && viewportHeightBeforeKeyboard - height > 110;
+      if (keyboardOpen) {
+        document.documentElement.style.setProperty("--visual-height", height + "px");
+        document.documentElement.style.setProperty("--visual-top", Math.max(0, viewport.offsetTop) + "px");
+      } else {
+        document.documentElement.style.removeProperty("--visual-height");
+        document.documentElement.style.removeProperty("--visual-top");
+      }
       $(".app").classList.toggle("keyboard-open", keyboardOpen);
       if (keyboardOpen) requestAnimationFrame(() => { thread.scrollTop = thread.scrollHeight; });
       if (!promptFocused) viewportHeightBeforeKeyboard = height;
@@ -468,7 +472,7 @@
     $("#composerForm").addEventListener("submit", (event) => { event.preventDefault(); sendMessage(promptInput.value); });
     promptInput.addEventListener("input", () => { resizeInput(); updateSendState(); });
     promptInput.addEventListener("focus", () => { promptFocused = true; viewportHeightBeforeKeyboard = window.visualViewport?.height || window.innerHeight; setTimeout(syncKeyboardViewport, 80); });
-    promptInput.addEventListener("blur", () => { promptFocused = false; setTimeout(syncKeyboardViewport, 180); });
+    promptInput.addEventListener("blur", () => { promptFocused = false; syncKeyboardViewport(); setTimeout(syncKeyboardViewport, 180); });
     promptInput.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (!sendBtn.disabled) sendMessage(promptInput.value); } });
     $("#instructionsBtn").addEventListener("click", openDrawer); $("#closeDrawerBtn").addEventListener("click", closeDrawer);
     $("#drawerBackdrop").addEventListener("click", (event) => { if (event.target === $("#drawerBackdrop")) closeDrawer(); });
