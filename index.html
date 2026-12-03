@@ -40,6 +40,7 @@
       --shadow: 0 22px 65px rgba(25,25,35,.15);
     }
     * { box-sizing: border-box; }
+    html { overflow: hidden; overscroll-behavior: none; }
     html, body { width: 100%; height: 100%; min-height: 100%; margin: 0; }
     body {
       overflow: hidden;
@@ -53,7 +54,7 @@
     }
     button, textarea { font: inherit; }
     button { color: inherit; }
-    .app { height: var(--visual-height, 100dvh); min-height: 0; display: flex; gap: 0; }
+    .app { position: fixed; top: var(--visual-top, 0px); left: 0; right: 0; height: var(--visual-height, 100dvh); min-height: 0; display: flex; gap: 0; }
     .chat {
       width: min(430px, 39vw); min-width: 335px; flex-shrink: 0; height: 100%; min-height: 0;
       display: flex; flex-direction: column; border-right: 1px solid rgba(255,255,255,.045);
@@ -191,15 +192,17 @@
     .error-actions,.drawer-actions { display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap; }
     .primary-button,.secondary-button { padding:9px 12px; border:1px solid var(--line); border-radius:10px; background:rgba(255,255,255,.08); color:var(--fg); cursor:pointer; font-size:12px; font-weight:650; }
     .primary-button { background:#f2f2f4; color:#08080a; border-color:#fff; }
-    .drawer textarea { width:100%; min-height:190px; resize:vertical; margin:0 0 11px; padding:12px; border:1px solid var(--line); border-radius:12px; background:rgba(255,255,255,.055); color:var(--fg); line-height:1.6; }
+    .drawer textarea { width:100%; min-height:190px; resize:vertical; margin:0 0 11px; padding:12px; border:1px solid var(--line); border-radius:12px; background:rgba(255,255,255,.055); color:var(--fg); line-height:1.6; font-size:16px; }
     .drawer-note { margin:0 0 17px; color:var(--subtle); font-size:10px; line-height:1.5; }
     .toast { position:fixed; z-index:70; left:50%; bottom:22px; max-width:calc(100% - 30px); transform:translate(-50%,12px); opacity:0; pointer-events:none; padding:10px 14px; border:1px solid var(--line); border-radius:999px; background:var(--panel); box-shadow:var(--shadow); color:var(--fg); font-size:12px; transition:.2s ease; }
     .toast.show { transform:translate(-50%,0); opacity:1; }
-    .app.keyboard-open { position:fixed; top:var(--visual-top,0px); left:0; right:0; bottom:auto; }
     .app.keyboard-open .stage { display:none; }
     .app.keyboard-open .chat { width:100%; min-width:0; flex:1; border-right:0; }
+    .app.keyboard-open .composer-wrap { padding-bottom: 8px; }
+    .app.keyboard-open .chat-head { padding-top: 8px; }
+    .app.keyboard-open .engine-progress { display: none; }
     @media (max-width: 820px) {
-      .app { position:fixed; top:var(--visual-top,0px); left:0; right:0; bottom:auto; height:var(--visual-height,100dvh); flex-direction:column; }
+      .app { flex-direction:column; }
       .stage { order:0; flex:0 0 31%; height:31%; min-height:180px; max-height:300px; margin:9px 10px 0; border-radius:19px; }
       .chat { order:1; width:100%; min-width:0; flex:1; min-height:0; border-right:0; }
       .chat-head { padding:8px 13px 5px; }
@@ -222,6 +225,8 @@
       .engine-progress { margin-bottom:6px; }
       .composer-wrap { padding-bottom:calc(env(safe-area-inset-bottom, 0px) + 9px); }
       .chat-foot { display:none; }
+      .app.keyboard-open .composer-wrap { padding-bottom: 8px; }
+      .app.keyboard-open .chat-head { padding-top: 8px; }
     }
     @media (max-width:420px) {
       .head-actions { gap:0; }.icon-button { width:31px;height:31px; }
@@ -307,9 +312,6 @@
     const thread = $("#thread"), promptInput = $("#promptInput"), sendBtn = $("#sendBtn");
     const progressFill = $("#progressFill"), progressPercent = $("#progressPercent"), progressStatus = $("#progressStatus");
     let engine = null, isReady = false, isGenerating = false, usingFallback = false, toastTimer;
-    let promptFocused = false;
-    let keyboardWasOpen = false, restoredHeight = 0;
-    let viewportHeightBeforeKeyboard = Math.max(window.visualViewport?.height || 0, window.innerHeight);
     let savedMessages = loadMessages(), systemPrompt = localStorage.getItem(STORE.system) ?? "";
 
     function loadMessages() { try { const value = JSON.parse(localStorage.getItem(STORE.messages)); return Array.isArray(value) ? value : []; } catch { return []; } }
@@ -455,39 +457,30 @@
     }
     function openDrawer() { $("#systemPromptInput").value = systemPrompt; $("#drawerBackdrop").hidden = false; $("#systemPromptInput").focus(); }
     function closeDrawer() { $("#drawerBackdrop").hidden = true; }
+
+    /* Keyboard handling: always size the app to the visual viewport.
+       No cached "before keyboard" height, so closing the keyboard always restores full size. */
+    let syncRaf = 0;
     function syncKeyboardViewport() {
-      const viewport = window.visualViewport;
-      const height = viewport?.height || window.innerHeight;
-      const keyboardOpen = promptFocused && Boolean(viewport) && viewportHeightBeforeKeyboard - height > 110;
-      if (keyboardOpen) {
-        document.documentElement.style.setProperty("--visual-height", height + "px");
-        document.documentElement.style.setProperty("--visual-top", Math.max(0, viewport.offsetTop) + "px");
-        keyboardWasOpen = true;
-        restoredHeight = 0;
-      } else if (keyboardWasOpen) {
-        restoredHeight = Math.max(viewportHeightBeforeKeyboard, window.innerHeight, height);
-        document.documentElement.style.setProperty("--visual-height", restoredHeight + "px");
-        document.documentElement.style.setProperty("--visual-top", "0px");
-        keyboardWasOpen = false;
-      } else if (restoredHeight) {
-        document.documentElement.style.setProperty("--visual-height", restoredHeight + "px");
-        document.documentElement.style.setProperty("--visual-top", "0px");
-      } else {
-        document.documentElement.style.removeProperty("--visual-height");
-        document.documentElement.style.removeProperty("--visual-top");
-      }
-      $(".app").classList.toggle("keyboard-open", keyboardOpen);
-      if (keyboardOpen) requestAnimationFrame(() => { thread.scrollTop = thread.scrollHeight; });
-      if (!promptFocused && !keyboardWasOpen && !restoredHeight) {
-        const currentFullHeight = Math.max(height, window.innerHeight);
-        if (currentFullHeight >= viewportHeightBeforeKeyboard - 110) viewportHeightBeforeKeyboard = currentFullHeight;
-      }
+      cancelAnimationFrame(syncRaf);
+      syncRaf = requestAnimationFrame(() => {
+        const vv = window.visualViewport;
+        const root = document.documentElement;
+        const height = vv ? vv.height : window.innerHeight;
+        const top = vv ? vv.offsetTop : 0;
+        const keyboardOpen = window.innerHeight - height > 110 || (document.activeElement === promptInput && height < window.screen.height * 0.75);
+        root.style.setProperty("--visual-height", height + "px");
+        root.style.setProperty("--visual-top", top + "px");
+        $(".app").classList.toggle("keyboard-open", keyboardOpen);
+        if (window.scrollY || document.documentElement.scrollTop) window.scrollTo(0, 0);
+        if (keyboardOpen) thread.scrollTop = thread.scrollHeight;
+      });
     }
 
     $("#composerForm").addEventListener("submit", (event) => { event.preventDefault(); sendMessage(promptInput.value); });
     promptInput.addEventListener("input", () => { resizeInput(); updateSendState(); });
-    promptInput.addEventListener("focus", () => { promptFocused = true; setTimeout(syncKeyboardViewport, 80); });
-    promptInput.addEventListener("blur", () => { promptFocused = false; syncKeyboardViewport(); setTimeout(syncKeyboardViewport, 180); });
+    promptInput.addEventListener("focus", () => { syncKeyboardViewport(); setTimeout(syncKeyboardViewport, 250); setTimeout(syncKeyboardViewport, 500); });
+    promptInput.addEventListener("blur", () => { syncKeyboardViewport(); setTimeout(syncKeyboardViewport, 250); setTimeout(syncKeyboardViewport, 500); });
     promptInput.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (!sendBtn.disabled) sendMessage(promptInput.value); } });
     $("#instructionsBtn").addEventListener("click", openDrawer); $("#closeDrawerBtn").addEventListener("click", closeDrawer);
     $("#drawerBackdrop").addEventListener("click", (event) => { if (event.target === $("#drawerBackdrop")) closeDrawer(); });
@@ -499,16 +492,7 @@
     window.visualViewport?.addEventListener("resize", syncKeyboardViewport);
     window.visualViewport?.addEventListener("scroll", syncKeyboardViewport);
     window.addEventListener("resize", syncKeyboardViewport);
-    window.addEventListener("orientationchange", () => {
-      keyboardWasOpen = false; restoredHeight = 0;
-      document.documentElement.style.removeProperty("--visual-height");
-      document.documentElement.style.removeProperty("--visual-top");
-      $(".app").classList.remove("keyboard-open");
-      setTimeout(() => {
-        if (!promptFocused) viewportHeightBeforeKeyboard = Math.max(window.visualViewport?.height || 0, window.innerHeight);
-        syncKeyboardViewport();
-      }, 200);
-    });
+    window.addEventListener("orientationchange", () => setTimeout(syncKeyboardViewport, 300));
 
     renderHistory();
     syncKeyboardViewport();
