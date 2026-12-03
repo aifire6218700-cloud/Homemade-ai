@@ -310,7 +310,7 @@
     };
     const modelNameFor = (modelId) => MODEL_NAMES[modelId] || "Local model";
     const smallerModelFor = (modelId) => modelId === MODEL_PRIMARY ? MODEL_BALANCED : modelId === MODEL_BALANCED ? MODEL_QUICK : null;
-    const DEFAULT_SYSTEM = "You are Fellow, a capable, thoughtful assistant. Answer the user’s request directly. For complex tasks, reason carefully, check assumptions and edge cases, then give a clear and useful answer. Be accurate, explain uncertainty, and never invent facts, sources, or tool use. Keep the final answer concise and show conclusions with only the necessary explanation.";
+    const DEFAULT_SYSTEM = "You are Fellow, a capable and thoughtful assistant. Talk like a natural, considerate person: warm, clear, conversational, and concise; adapt to the user’s tone and answer directly. When you genuinely agree or a brief affirmation fits, you may reply with a 👍 in the chat, but use it sparingly—not automatically on every turn, and avoid it in serious or sensitive situations. For complex tasks, reason carefully, check assumptions and edge cases, then explain only what is useful. Be accurate, state uncertainty, and never invent facts, sources, or tool use.";
     const STORE = { messages:"fellow.messages.v1", system:"fellow.system.v1", theme:"fellow.theme.v1", wasReady:"fellow.engine-ready.v1" };
     const $ = (selector) => document.querySelector(selector);
     const thread = $("#thread"), promptInput = $("#promptInput"), sendBtn = $("#sendBtn");
@@ -428,12 +428,12 @@
       $("#workspaceIntro").textContent = "Fellow is generating a response locally. This is model inference, not a web search or remote service.";
       $("#taskLabel").textContent = "Current prompt"; $("#taskText").textContent = content;
       $("#workspaceSession").textContent = "Generating response"; setWorkspaceStatus("Generating locally", true);
+      let answer = "";
       try {
         const stream = await engine.chat.completions.create({
           messages:modelMessages(), stream:true, temperature:0.7, max_tokens:1024,
           ...(activeModelId?.startsWith("Qwen3-") ? { enable_thinking:false } : {})
         });
-        let answer = "";
         for await (const chunk of stream) {
           const delta = chunk?.choices?.[0]?.delta?.content;
           if (typeof delta === "string" && delta) { answer += delta; bubble.textContent = answer; thread.scrollTop = thread.scrollHeight; }
@@ -445,8 +445,20 @@
         $("#taskLabel").textContent = "Last prompt"; $("#taskText").textContent = content;
         $("#workspaceSession").textContent = "Response complete"; setWorkspaceStatus("Response ready · Local", false);
       } catch (error) {
-        console.error("Generation error:", error); bubble.textContent = "Generation was interrupted. Please try your message again.";
-        $("#workspaceSession").textContent = "Ready for another try"; setWorkspaceStatus("Generation interrupted", false); toast("The local response stopped. Try sending again.");
+        console.error("Generation error:", error);
+        if (answer.trim()) {
+          bubble.textContent = answer;
+          savedMessages.push({ role:"assistant", content:answer }); persistMessages();
+          $("#workspaceTitle").textContent = "Your response paused.";
+          $("#workspaceIntro").textContent = "The local model stream stopped unexpectedly. The text it generated has been kept in this conversation; you can ask Fellow to continue.";
+          $("#taskLabel").textContent = "Partial response saved"; $("#taskText").textContent = content;
+          $("#workspaceSession").textContent = "Partial answer saved"; setWorkspaceStatus("Partial answer saved", false);
+          toast("The response stopped early. Its partial answer is saved—ask Fellow to continue.");
+        } else {
+          bubble.textContent = "I couldn’t generate a response that time. Please try again.";
+          $("#workspaceSession").textContent = "Ready for another try"; setWorkspaceStatus("Generation interrupted", false);
+          toast("The local response stopped before any text arrived. Try sending again.");
+        }
       } finally { isGenerating = false; updateSendState(); promptInput.focus(); }
     }
     function clearChat() {
