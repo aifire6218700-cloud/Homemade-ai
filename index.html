@@ -122,6 +122,17 @@ function isInvalidAnswer(request, answer) {
   return isSpuriousStar(answer) || isIncompleteCodeAnswer(request, answer) || isBadGenericAnswer(request, answer);
 }
 
+function removeRepeatedSentences(text) {
+  const pieces = text.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [text];
+  const kept = [];
+  for (const piece of pieces) {
+    const key = piece.trim().toLowerCase().replace(/\s+/g, " ");
+    if (key && kept.some((old) => old === key)) continue;
+    kept.push(key);
+  }
+  return pieces.filter((piece) => kept.includes(piece.trim().toLowerCase().replace(/\s+/g, " "))).join("").trim();
+}
+
 function isDisposedError(error) {
   return /already been disposed|disposed|cannot use.*object/i.test(String(error || ""));
 }
@@ -186,8 +197,10 @@ async function runPart(prefix, soFar) {
             : "Answer the user's latest request directly. Do not say Hello, repeat a previous answer, or answer with only an asterisk. Give the specific answer now." }]
         : msgs,
       stream: true,
-      // 300 tokens is often enough for chat, but too small for a complete HTML file.
-      max_tokens: codeRequest ? Math.max(parseInt($("chunk").value) || 300, 700) : (parseInt($("chunk").value) || 300),
+      // Never continue ordinary chat into another generation: small models
+      // tend to repeat themselves when asked to continue prose. Code gets
+      // the larger budget and may use multiple parts.
+      max_tokens: codeRequest ? Math.max(parseInt($("chunk").value) || 300, 700) : Math.min(parseInt($("chunk").value) || 160, 160),
       // Low randomness and no repetition penalty are more reliable for this small model.
       temperature: retrying ? 0.1 : (parseFloat($("temp").value) || 0.2),
       top_p: 0.9,
@@ -214,11 +227,12 @@ async function runPart(prefix, soFar) {
     }
 
     const text = visible(raw);
-    const invalid = isInvalidAnswer(requestText, text);
+    const cleanedText = codeRequest ? text : removeRepeatedSentences(text);
+    const invalid = isInvalidAnswer(requestText, cleanedText);
     if (!invalid || attempt === MAX_EMPTY_STAR_RETRIES) {
       // A blank answer is safer than teaching the next turn that "Hello"
       // answered the question.
-      return { text: invalid ? "" : text, finish: finish || "stop", invalid };
+      return { text: invalid ? "" : cleanedText, finish: finish || "stop", invalid };
     }
     show(prefix + soFar + (isIncompleteCodeAnswer(requestText, text)
       ? "[retrying to produce the complete file...]\n"
@@ -242,7 +256,10 @@ async function chat() {
   let soFar = "";
   let recoveries = 0;
   let parts = 0;
-  const maxParts = parseInt($("maxParts").value) || 10;
+  const codeRequest = isCodeRequest(text);
+  // Multi-part continuation is only safe for files. Normal answers are one
+  // request, which prevents the repeated-dog-paragraph failure.
+  const maxParts = codeRequest ? (parseInt($("maxParts").value) || 10) : 1;
   let note = "";
 
   while (parts < maxParts && !stopped) {
@@ -287,7 +304,7 @@ async function chat() {
     break;
   }
 
-  if (parts >= maxParts && !stopped) {
+  if (codeRequest && parts >= maxParts && !stopped) {
     note = "\n[reached max parts - type \"continue\" to go on]";
   }
 
