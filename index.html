@@ -122,6 +122,10 @@ function isInvalidAnswer(request, answer) {
   return isSpuriousStar(answer) || isIncompleteCodeAnswer(request, answer) || isBadGenericAnswer(request, answer);
 }
 
+function isDisposedError(error) {
+  return /already been disposed|disposed|cannot use.*object/i.test(String(error || ""));
+}
+
 async function loadEngine() {
   bar.hidden = false;
   bar.value = 0;
@@ -145,6 +149,19 @@ async function loadEngine() {
     statusEl.textContent = "Error loading model: " + e.message;
     return false;
   }
+}
+
+async function recreateEngine() {
+  const oldEngine = engine;
+  engine = null;
+  try {
+    if (oldEngine && typeof oldEngine.unload === "function") {
+      await oldEngine.unload();
+    }
+  } catch (e) {
+    // A disposed engine may throw during unload; it is safe to replace it.
+  }
+  return loadEngine();
 }
 
 // Generates ONE short part. Never throws: returns what it got so far.
@@ -243,10 +260,20 @@ async function chat() {
         note = "\n[stopped after repeated errors: " + r.error + "]";
         break;
       }
-      // Keep the current engine alive. Reloading here used to discard the
-      // partial HTML and often failed because the model was already loaded.
-      show(prefix + soFar + "\n[" + r.error + " -- retrying in the current model]\n");
-      statusEl.textContent = "Retrying in the current model...";
+      if (isDisposedError(r.error)) {
+        // A disposed WebGPU engine can never succeed on a retry. Replace only
+        // this broken engine, while keeping the partial answer in soFar.
+        show(prefix + soFar + "\n[model object was disposed -- creating a fresh model]\n");
+        statusEl.textContent = "Recreating the model...";
+        const ok = await recreateEngine();
+        if (!ok) {
+          note = "\n[model recovery failed; the partial answer was preserved]";
+          break;
+        }
+      } else {
+        show(prefix + soFar + "\n[" + r.error + " -- retrying in the current model]\n");
+        statusEl.textContent = "Retrying in the current model...";
+      }
       setBusy(true);
       show(prefix + soFar);
       continue;
