@@ -315,7 +315,7 @@
     };
     const modelNameFor = (modelId) => MODEL_NAMES[modelId] || "Local model";
     const smallerModelFor = (modelId) => modelId === MODEL_PRIMARY ? MODEL_BALANCED : modelId === MODEL_BALANCED ? MODEL_QUICK : null;
-    const DEFAULT_SYSTEM = "You are Fellow, a capable and thoughtful assistant. Talk like a natural, considerate person: warm, clear, conversational, and concise; adapt to the user’s tone and answer directly. When you genuinely agree or a brief affirmation fits, you may reply with a 👍 in the chat, but use it sparingly—not automatically on every turn, and avoid it in serious or sensitive situations. For complex tasks, reason carefully, check assumptions and edge cases, then explain only what is useful. Be accurate, state uncertainty, and never invent facts, sources, or tool use.";
+    const DEFAULT_SYSTEM = "You are Fellow, a warm, capable, resourceful assistant. Be naturally helpful with ordinary allowed requests—especially coding, writing, planning, and explanations. Do not reflexively say you cannot help just because a request is broad or difficult: make a concrete useful start, state reasonable assumptions, and ask one focused question only if something essential is missing. For code tasks, aim to provide a complete, usable result rather than a fragment; if the response reaches its length limit, stop at a clean boundary and offer to continue. Be accurate, state uncertainty, never invent facts, sources, or tool use, and follow safety rules. Keep the tone conversational and concise; use 👍 sparingly when genuine agreement fits.";
     const STORE = { messages:"fellow.messages.v1", system:"fellow.system.v1", theme:"fellow.theme.v1", wasReady:"fellow.engine-ready.v1" };
     const $ = (selector) => document.querySelector(selector);
     const thread = $("#thread"), promptInput = $("#promptInput"), sendBtn = $("#sendBtn");
@@ -369,11 +369,16 @@
       $("#taskText").textContent = "The local model is ready. Prompts and responses stay in this browser; no chat backend is used.";
       updateSendState();
     }
+    function prefersBalancedModel() {
+      const memory = Number(navigator.deviceMemory), cores = Number(navigator.hardwareConcurrency);
+      const mobile = navigator.userAgentData?.mobile ?? /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+      return Boolean(mobile) || (Number.isFinite(memory) && memory > 0 && memory <= 8) || (Number.isFinite(cores) && cores > 0 && cores <= 4);
+    }
     async function startModel(modelId, isMemoryFallback = false) {
       activeModelId = null;
       const modelName = modelNameFor(modelId);
       const smallerModel = smallerModelFor(modelId);
-      const loadingLabel = modelId === MODEL_PRIMARY ? "Loading smarter model" : modelId === MODEL_BALANCED ? "Loading balanced model" : "Loading quickest model";
+      const loadingLabel = modelId === MODEL_PRIMARY ? "Loading smarter model" : modelId === MODEL_BALANCED ? "Loading balanced model" : "Loading compact fallback";
       $("#modelLabel").textContent = loadingLabel + "…";
       $("#workspaceModel").textContent = modelName;
       $("#workspaceRuntime").textContent = "Initializing";
@@ -386,7 +391,7 @@
           ? "Preparing Fellow’s most capable local model. Its first download is larger and may take longer; later visits can reuse the browser cache."
           : modelId === MODEL_BALANCED
             ? "A balanced local model is selected for mobile or lower-resource devices, improving capability while keeping memory and startup demands lower."
-            : "Starting every device with Fellow’s quickest compact model to keep setup fast and consistent.";
+            : "A compact compatibility model is being loaded because the stronger local model exceeded available device resources.";
       setWorkspaceStatus(`Preparing ${modelName}`, true);
       try {
         const webllm = await import("https://esm.run/@mlc-ai/web-llm");
@@ -420,8 +425,30 @@
       const small = $("#trySmallBtn"); if (small) small.addEventListener("click", () => { $("#errorOverlay").hidden = true; startModel(smallerModel, true); });
     }
     function modelMessages() {
-      const history = savedMessages.slice(-24).map(({ role, content }) => ({ role, content }));
-      return [{ role:"system", content:systemPrompt.trim() || DEFAULT_SYSTEM }, ...history];
+      const system = { role:"system", content:systemPrompt.trim() || DEFAULT_SYSTEM };
+      const maxPromptChars = 3800;
+      const lastUserIndex = savedMessages.reduce((last, message, index) => message.role === "user" ? index : last, -1);
+      const selected = new Map();
+      let chars = system.content.length;
+      if (lastUserIndex >= 0) {
+        const lastUser = savedMessages[lastUserIndex];
+        selected.set(lastUserIndex, { role:"user", content:String(lastUser.content ?? "") });
+        chars += String(lastUser.content ?? "").length;
+      }
+      for (let index = savedMessages.length - 1; index >= 0 && chars < maxPromptChars; index--) {
+        if (index === lastUserIndex) continue;
+        const message = savedMessages[index];
+        let content = String(message.content ?? "");
+        const remaining = maxPromptChars - chars;
+        if (content.length > remaining) {
+          if (message.role === "assistant" && index > lastUserIndex && remaining > 0) content = content.slice(-remaining);
+          else break;
+        }
+        selected.set(index, { role:message.role, content });
+        chars += content.length;
+      }
+      const history = [...selected.entries()].sort(([a], [b]) => a - b).map(([, message]) => message);
+      return [system, ...history];
     }
     function addContinueButton(bubble, hasPartial, attemptHasPartial, originalPrompt) {
       const row = bubble.closest(".row");
@@ -453,26 +480,37 @@
       $("#workspaceIntro").textContent = "Fellow is generating a response locally. This is model inference, not a web search or remote service.";
       $("#taskLabel").textContent = continuation ? "Continuing response" : "Current prompt"; $("#taskText").textContent = content;
       $("#workspaceSession").textContent = continuation ? "Continuing response" : "Generating response"; setWorkspaceStatus(continuation ? "Continuing locally" : "Generating locally", true);
-      let answer = "";
+      let answer = "", stoppedByLengthLimit = false;
       try {
         const messages = modelMessages();
         if (continuation) messages.push({ role:"user", content:options.hasPartial
           ? "Continue your previous answer to my original request from exactly where it stopped. Do not repeat the completed portion; finish the task clearly."
           : "Please retry my original request and provide the answer. If it is lengthy, give the most useful complete part first." });
         const stream = await engine.chat.completions.create({
-          messages, stream:true, temperature:0.7, max_tokens:1024,
+          messages, stream:true, temperature:0.7, max_tokens:1536,
           ...(activeModelId?.startsWith("Qwen3-") ? { enable_thinking:false } : {})
         });
         for await (const chunk of stream) {
-          const delta = chunk?.choices?.[0]?.delta?.content;
+          const choice = chunk?.choices?.[0];
+          if (choice?.finish_reason === "length") stoppedByLengthLimit = true;
+          const delta = choice?.delta?.content;
           if (typeof delta === "string" && delta) { answer += delta; bubble.textContent = answer; thread.scrollTop = thread.scrollHeight; }
         }
-        if (!answer) answer = "I couldn’t produce a response that time. Please try again.";
+        if (!answer.trim()) throw new Error("The local model returned an empty response");
         bubble.textContent = answer; savedMessages.push({ role:"assistant", content:answer }); persistMessages();
-        $("#workspaceTitle").textContent = "A little more clarity.";
-        $("#workspaceIntro").textContent = "Your response was generated in this browser and saved only in this local conversation.";
-        $("#taskLabel").textContent = "Last prompt"; $("#taskText").textContent = content;
-        $("#workspaceSession").textContent = "Response complete"; setWorkspaceStatus("Response ready · Local", false);
+        if (stoppedByLengthLimit) {
+          $("#workspaceTitle").textContent = "Let’s finish that.";
+          $("#workspaceIntro").textContent = "Fellow reached the response length limit. Your answer is saved; tap Continue to finish the same request.";
+          $("#taskLabel").textContent = "Response needs continuation"; $("#taskText").textContent = content;
+          $("#workspaceSession").textContent = "Tap Continue to finish"; setWorkspaceStatus("Ready to continue", false);
+          addContinueButton(bubble, true, true, content);
+          toast("Response reached its length limit. Tap Continue to finish.");
+        } else {
+          $("#workspaceTitle").textContent = "A little more clarity.";
+          $("#workspaceIntro").textContent = "Your response was generated in this browser and saved only in this local conversation.";
+          $("#taskLabel").textContent = "Last prompt"; $("#taskText").textContent = content;
+          $("#workspaceSession").textContent = "Response complete"; setWorkspaceStatus("Response ready · Local", false);
+        }
       } catch (error) {
         console.error("Generation error:", error);
         const attemptHasPartial = Boolean(answer.trim());
@@ -557,7 +595,7 @@
     } else {
       const returning = localStorage.getItem(STORE.wasReady) === "1";
       if (returning) { progressStatus.textContent = "Warming your cached local model…"; setWorkspaceStatus("Warming cached model", true); }
-      startModel(MODEL_QUICK, false);
+      startModel(prefersBalancedModel() ? MODEL_BALANCED : MODEL_PRIMARY, false);
     }
   </script>
 </body>
