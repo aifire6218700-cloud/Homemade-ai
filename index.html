@@ -14,7 +14,7 @@
 
 <p>
   System prompt:<br>
-  <textarea id="system" rows="3" cols="60">You are a helpful assistant. Answer directly and briefly in the same language the user writes in. When asked for code, give one small, complete, working file and nothing extra.</textarea>
+  <textarea id="system" rows="3" cols="60">You are a helpful assistant. Answer directly and briefly in the same language the user writes in. For any code, HTML, or website request, output the complete working file immediately, preferably inside one code block, with no introduction and no explanation. Never stop after saying that you will make the file.</textarea>
 </p>
 
 <p>
@@ -100,6 +100,16 @@ function isSpuriousStar(text) {
   return text.trim() === "*";
 }
 
+function isCodeRequest(text) {
+  return /\b(html|javascript|css|code|script|program|website|web\s*page|file)\b/i.test(text);
+}
+
+function isIncompleteCodeAnswer(request, answer) {
+  if (!isCodeRequest(request)) return false;
+  const hasCode = /```|<!doctype|<html[\s>]|<body[\s>]|<canvas[\s>]|<script[\s>]|<style[\s>]/i.test(answer);
+  return !hasCode && /here is|simple html|i can|i will|make a|create a/i.test(answer);
+}
+
 async function loadEngine() {
   engine = null;
   bar.hidden = false;
@@ -128,6 +138,8 @@ async function loadEngine() {
 
 // Generates ONE short part. Never throws: returns what it got so far.
 async function runPart(prefix, soFar) {
+  const requestText = messages.findLast((m) => m.role === "user")?.content || "";
+  const codeRequest = isCodeRequest(requestText);
   const msgs = [
     { role: "system", content: $("system").value },
     ...messages.slice(-MAX_HISTORY),
@@ -141,10 +153,13 @@ async function runPart(prefix, soFar) {
     const retrying = attempt > 0;
     const req = {
       messages: retrying
-        ? [...msgs, { role: "user", content: "Answer the request normally. Do not answer with only an asterisk (*)." }]
+        ? [...msgs, { role: "user", content: codeRequest
+            ? "Output the complete working file now. Do not give an introduction, summary, or promise. Include all HTML/CSS/JavaScript needed in one code block."
+            : "Answer the request normally. Do not answer with only an asterisk (*)." }]
         : msgs,
       stream: true,
-      max_tokens: parseInt($("chunk").value) || 300,
+      // 300 tokens is often enough for chat, but too small for a complete HTML file.
+      max_tokens: codeRequest ? Math.max(parseInt($("chunk").value) || 300, 700) : (parseInt($("chunk").value) || 300),
       // A calmer retry avoids repeating the same degenerate one-token result.
       temperature: retrying ? 0.25 : parseFloat($("temp").value),
       top_p: retrying ? 0.9 : 0.8,
@@ -171,10 +186,14 @@ async function runPart(prefix, soFar) {
     }
 
     const text = visible(raw);
-    if (!isSpuriousStar(text) || attempt === MAX_EMPTY_STAR_RETRIES) {
-      return { text: isSpuriousStar(text) ? "" : text, finish: finish || "stop" };
+    const badStar = isSpuriousStar(text);
+    const incompleteCode = isIncompleteCodeAnswer(requestText, text);
+    if ((!badStar && !incompleteCode) || attempt === MAX_EMPTY_STAR_RETRIES) {
+      return { text: badStar ? "" : text, finish: finish || "stop" };
     }
-    show(prefix + soFar + "[retrying an invalid one-character response...]\n");
+    show(prefix + soFar + (incompleteCode
+      ? "[retrying to produce the complete file...]\n"
+      : "[retrying an invalid one-character response...]\n"));
   }
 
   return { text: "", finish: "stop" };
