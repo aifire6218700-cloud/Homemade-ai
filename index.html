@@ -14,13 +14,13 @@
 
 <p>
   System prompt:<br>
-  <textarea id="system" rows="3" cols="60">You are a helpful assistant. Answer the user's latest request directly and briefly. For code, HTML, or website requests, output the complete working file in one code block with no extra explanation.</textarea>
+  <textarea id="system" rows="3" cols="60">You are a helpful assistant. Answer directly and briefly in the same language the user writes in. When asked for code, give one small, complete, working file and nothing extra.</textarea>
 </p>
 
 <p>
-  Tokens per part: <input id="chunk" type="number" value="300" min="64" max="1024" step="32">
-  Max parts: <input id="maxParts" type="number" value="10" min="1" max="30">
-  Temperature: <input id="temp" type="number" value="0.2" min="0" max="1.5" step="0.1">
+  Tokens per part: <input id="chunk" type="number" value="200" min="64" max="1024" step="32">
+  Max parts: <input id="maxParts" type="number" value="15" min="1" max="40">
+  Temperature: <input id="temp" type="number" value="0.7" min="0" max="1.5" step="0.1">
 </p>
 
 <p id="thinkInfo"></p>
@@ -42,11 +42,13 @@ import * as webllm from "https://esm.run/@mlc-ai/web-llm";
 const MODEL_ID = "Qwen3.5-0.8B-q4f16_1-MLC";
 const MODEL_REPO = "https://huggingface.co/mlc-ai/Qwen3.5-0.8B-q4f16_1-MLC/resolve/main/";
 const MAX_HISTORY = 6;
-const MAX_RECOVERIES = 4;
-const MAX_EMPTY_STAR_RETRIES = 3;
+const MAX_RECOVERIES = 6;
+const MAX_PAGE_RELOADS = 3;
+const SAVE_KEY = "qwen35_resume";
 const CONTINUE_PROMPT = "Continue exactly where you stopped. Do not repeat anything and do not add an introduction.";
 
 const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const statusEl = $("status");
 const bar = $("bar");
 const log = $("log");
@@ -59,6 +61,7 @@ let messages = [];
 let busy = false;
 let stopped = false;
 let logitBias = null;
+let pageReloads = 0;
 
 function setBusy(b) {
   busy = b;
@@ -94,68 +97,8 @@ function visible(text) {
     .replace(/<think>[\s\S]*$/, "");
 }
 
-// A lone asterisk is a known-looking spurious completion for small local models.
-// Do not let it enter the conversation history; retry the same request instead.
-function isSpuriousStar(text) {
-  return text.trim() === "*";
-}
-
-function isCodeRequest(text) {
-  return /\b(html|javascript|css|code|script|program|website|web\s*page|file)\b/i.test(text);
-}
-
-function isIncompleteCodeAnswer(request, answer) {
-  if (!isCodeRequest(request)) return false;
-  const hasCode = /```|<!doctype|<html[\s>]|<body[\s>]|<canvas[\s>]|<script[\s>]|<style[\s>]/i.test(answer);
-  return !hasCode && /here is|simple html|i can|i will|make a|create a/i.test(answer);
-}
-
-function isBadGenericAnswer(request, answer) {
-  const a = answer.trim().replace(/[.!?*\s]+$/g, "").toLowerCase();
-  const r = request.trim().toLowerCase();
-  const isGreeting = /^(hi|hello|hey|yo|good morning|good afternoon|good evening)[!.?\s]*$/i.test(r);
-  if (isGreeting) return false;
-  return /^(hi|hello|hey|yo|i am an ai assistant,? created by me|i am an ai assistant)$/.test(a);
-}
-
-function isPromptLeak(answer) {
-  return /can't answer a substantive request|answer the user's latest request|output the complete working file|do not answer.*asterisk/i.test(answer);
-}
-
-function isInvalidAnswer(request, answer) {
-  return isPromptLeak(answer) || isSpuriousStar(answer) || isIncompleteCodeAnswer(request, answer) || isBadGenericAnswer(request, answer) || (!isCodeRequest(request) && hasRepetitionLoop(answer));
-}
-
-function removeRepeatedSentences(text) {
-  const pieces = text.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [text];
-  const kept = [];
-  for (const piece of pieces) {
-    const key = piece.trim().toLowerCase().replace(/\s+/g, " ");
-    if (key && kept.some((old) => old === key)) continue;
-    kept.push(key);
-  }
-  return pieces.filter((piece) => kept.includes(piece.trim().toLowerCase().replace(/\s+/g, " "))).join("").trim();
-}
-
-function normalizeAnswer(text) {
-  return text.replace(/^\s*(assistant|ai)\s*:\s*/i, "").trim();
-}
-
-function hasRepetitionLoop(text) {
-  const pieces = text.match(/[^.!?]+[.!?]+/g) || [];
-  const counts = new Map();
-  for (const piece of pieces) {
-    const key = piece.trim().toLowerCase().replace(/\s+/g, " ");
-    counts.set(key, (counts.get(key) || 0) + 1);
-  }
-  return [...counts.values()].some((count) => count >= 2);
-}
-
-function isDisposedError(error) {
-  return /already been disposed|disposed|cannot use.*object/i.test(String(error || ""));
-}
-
 async function loadEngine() {
+  engine = null;
   bar.hidden = false;
   bar.value = 0;
   setBusy(false);
@@ -175,126 +118,83 @@ async function loadEngine() {
     setBusy(false);
     return true;
   } catch (e) {
-    statusEl.textContent = "Error loading model: " + e.message;
+    statusEl.textContent = "Error loading model: " + (e && e.message ? e.message : e);
     return false;
   }
 }
 
-async function recreateEngine() {
-  const oldEngine = engine;
-  engine = null;
-  try {
-    if (oldEngine && typeof oldEngine.unload === "function") {
-      await oldEngine.unload();
-    }
-  } catch (e) {
-    // A disposed engine may throw during unload; it is safe to replace it.
+// Free the old (crashed) engine first, then load a fresh one. Retries a few times.
+async function reloadEngine() {
+  statusEl.textContent = "Freeing the crashed engine...";
+  if (engine) {
+    try { await engine.unload(); } catch (e) {}
   }
-  return loadEngine();
+  engine = null;
+  await sleep(1500);
+  for (let i = 0; i < 3; i++) {
+    if (await loadEngine()) return true;
+    try { if (engine) await engine.unload(); } catch (e) {}
+    await sleep(2500);
+  }
+  return false;
 }
 
 // Generates ONE short part. Never throws: returns what it got so far.
 async function runPart(prefix, soFar) {
-  const requestText = messages.findLast((m) => m.role === "user")?.content || "";
-  const codeRequest = isCodeRequest(requestText);
   const msgs = [
     { role: "system", content: $("system").value },
-    ...messages
-      .filter((m) => m.role !== "assistant" || !isPromptLeak(m.content))
-      .slice(-MAX_HISTORY),
+    ...messages.slice(-MAX_HISTORY),
   ];
   if (soFar) {
     msgs.push({ role: "assistant", content: soFar });
     msgs.push({ role: "user", content: CONTINUE_PROMPT });
   }
+  const req = {
+    messages: msgs,
+    stream: true,
+    max_tokens: parseInt($("chunk").value) || 200,
+    temperature: parseFloat($("temp").value),
+    top_p: 0.8,
+    presence_penalty: 1.5,
+  };
+  if (logitBias) req.logit_bias = logitBias;
 
-  for (let attempt = 0; attempt <= MAX_EMPTY_STAR_RETRIES; attempt++) {
-    const retrying = attempt > 0;
-    const req = {
-      messages: retrying
-        ? [...msgs, { role: "user", content: codeRequest
-            ? "Now provide the complete working file requested by the user in one code block."
-            : "Now provide the specific answer requested by the user in one concise response." }]
-        : msgs,
-      stream: true,
-      // Never continue ordinary chat into another generation: small models
-      // tend to repeat themselves when asked to continue prose. Code gets
-      // the larger budget and may use multiple parts.
-      max_tokens: codeRequest ? Math.max(parseInt($("chunk").value) || 300, 700) : Math.min(parseInt($("chunk").value) || 160, 160),
-      // Low randomness and no repetition penalty are more reliable for this small model.
-      temperature: retrying ? 0.1 : (parseFloat($("temp").value) || 0.2),
-      top_p: 0.9,
-      presence_penalty: 0,
-      repetition_penalty: retrying ? 1.15 : 1.1,
-    };
-    if (logitBias) req.logit_bias = logitBias;
-
-    let raw = "";
-    let finish = null;
-    try {
-      const stream = await engine.chat.completions.create(req);
-      for await (const chunk of stream) {
-        const c = chunk.choices[0];
-        raw += c?.delta?.content || "";
-        if (c?.finish_reason) finish = c.finish_reason;
-        // Never display a possible lone-star result; wait for another token or retry.
-        const current = visible(raw);
-        if (!codeRequest && hasRepetitionLoop(current)) {
-          try { engine.interruptGenerate(); } catch (e) {}
-          break;
-        }
-        if (!isSpuriousStar(current)) {
-          show(prefix + soFar + current);
-        }
-      }
-    } catch (e) {
-      return { text: visible(raw), finish: "error", error: String(e && e.message ? e.message : e) };
+  let raw = "";
+  let finish = null;
+  try {
+    const stream = await engine.chat.completions.create(req);
+    for await (const chunk of stream) {
+      const c = chunk.choices[0];
+      raw += c?.delta?.content || "";
+      if (c?.finish_reason) finish = c.finish_reason;
+      show(prefix + soFar + visible(raw));
     }
-
-    const text = visible(raw);
-    const cleanedText = codeRequest ? text : removeRepeatedSentences(normalizeAnswer(text));
-    const invalid = isInvalidAnswer(requestText, cleanedText);
-    if (!invalid || attempt === MAX_EMPTY_STAR_RETRIES) {
-      // A blank answer is safer than teaching the next turn that "Hello"
-      // answered the question.
-      return { text: invalid ? "" : cleanedText, finish: finish || "stop", invalid };
-    }
-    show(prefix + soFar + (isIncompleteCodeAnswer(requestText, text)
-      ? "[retrying to produce the complete file...]\n"
-      : "[retrying because the answer did not address the request...]\n"));
+  } catch (e) {
+    return { text: visible(raw), finish: "error", error: String(e && e.message ? e.message : e) };
   }
-
-  return { text: "", finish: "stop" };
+  return { text: visible(raw), finish: finish || "stop" };
 }
 
-async function chat() {
-  const text = input.value.trim();
-  if (!text || !engine || busy) return;
-  input.value = "";
-  stopped = false;
-  setBusy(true);
+// Last resort: save progress, reload the whole page, and resume automatically.
+function saveAndReloadPage(prefix, soFar) {
+  try {
+    localStorage.setItem(SAVE_KEY, JSON.stringify({
+      prefix, soFar, messages, pageReloads: pageReloads + 1,
+    }));
+  } catch (e) {}
+  show(prefix + soFar + "\n[GPU is stuck - reloading the page and continuing...]");
+  setTimeout(() => location.reload(), 1200);
+}
 
-  messages.push({ role: "user", content: text });
-  const prefix = log.value + "You: " + text + "\n\nAI: ";
-  show(prefix);
-
-  let soFar = "";
+async function respond(prefix, soFar) {
   let recoveries = 0;
   let parts = 0;
-  const codeRequest = isCodeRequest(text);
-  // Multi-part continuation is only safe for files. Normal answers are one
-  // request, which prevents the repeated-dog-paragraph failure.
-  const maxParts = codeRequest ? (parseInt($("maxParts").value) || 10) : 1;
+  const maxParts = parseInt($("maxParts").value) || 15;
   let note = "";
 
   while (parts < maxParts && !stopped) {
     const r = await runPart(prefix, soFar);
     soFar += r.text;
-
-    if (r.invalid) {
-      note = "\n[The model did not produce a valid answer. Press Send to try again.]";
-      break;
-    }
 
     if (r.finish === "error") {
       recoveries++;
@@ -302,19 +202,15 @@ async function chat() {
         note = "\n[stopped after repeated errors: " + r.error + "]";
         break;
       }
-      if (isDisposedError(r.error)) {
-        // A disposed WebGPU engine can never succeed on a retry. Replace only
-        // this broken engine, while keeping the partial answer in soFar.
-        show(prefix + soFar + "\n[model object was disposed -- creating a fresh model]\n");
-        statusEl.textContent = "Recreating the model...";
-        const ok = await recreateEngine();
-        if (!ok) {
-          note = "\n[model recovery failed; the partial answer was preserved]";
-          break;
+      show(prefix + soFar + "\n[" + r.error + " -- reloading model, then continuing]\n");
+      const ok = await reloadEngine();
+      if (!ok) {
+        if (pageReloads < MAX_PAGE_RELOADS) {
+          saveAndReloadPage(prefix, soFar);
+          return;
         }
-      } else {
-        show(prefix + soFar + "\n[" + r.error + " -- retrying in the current model]\n");
-        statusEl.textContent = "Retrying in the current model...";
+        note = "\n[could not reload the model: " + statusEl.textContent + "]";
+        break;
       }
       setBusy(true);
       show(prefix + soFar);
@@ -329,7 +225,7 @@ async function chat() {
     break;
   }
 
-  if (codeRequest && parts >= maxParts && !stopped) {
+  if (parts >= maxParts && !stopped) {
     note = "\n[reached max parts - type \"continue\" to go on]";
   }
 
@@ -342,6 +238,20 @@ async function chat() {
   input.focus();
 }
 
+async function chat() {
+  const text = input.value.trim();
+  if (!text || !engine || busy) return;
+  input.value = "";
+  stopped = false;
+  pageReloads = 0;
+  setBusy(true);
+
+  messages.push({ role: "user", content: text });
+  const prefix = log.value + "You: " + text + "\n\nAI: ";
+  show(prefix);
+  await respond(prefix, "");
+}
+
 send.addEventListener("click", chat);
 stop.addEventListener("click", () => {
   stopped = true;
@@ -350,6 +260,7 @@ stop.addEventListener("click", () => {
 $("clear").addEventListener("click", async () => {
   messages = [];
   log.value = "";
+  try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
   if (engine) { try { await engine.resetChat(); } catch (e) {} }
 });
 input.addEventListener("keydown", (e) => {
@@ -357,7 +268,25 @@ input.addEventListener("keydown", (e) => {
 });
 
 findThinkBias();
-if (await loadEngine()) input.focus();
+if (await loadEngine()) {
+  let saved = null;
+  try {
+    saved = JSON.parse(localStorage.getItem(SAVE_KEY) || "null");
+    localStorage.removeItem(SAVE_KEY);
+  } catch (e) {}
+
+  if (saved && saved.prefix !== undefined) {
+    // Resume the reply that was interrupted by the page reload.
+    messages = saved.messages || [];
+    pageReloads = saved.pageReloads || 1;
+    stopped = false;
+    setBusy(true);
+    show(saved.prefix + saved.soFar);
+    await respond(saved.prefix, saved.soFar);
+  } else {
+    input.focus();
+  }
+}
 </script>
 
 </body>
