@@ -1,602 +1,94 @@
-<!doctype html>
-<html lang="en" data-theme="dark">
+<!DOCTYPE html>
+<html>
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-  <meta name="theme-color" content="#050506">
-  <meta name="description" content="Fellow is a private AI chat that runs locally in your browser.">
-  <title>Fellow — Private local AI</title>
-  <style>
-    :root {
-      color-scheme: dark;
-      --bg: #050506;
-      --fg: #f7f7f8;
-      --muted: #9a9aa1;
-      --subtle: #66666d;
-      --line: rgba(255,255,255,.11);
-      --panel: rgba(18,18,20,.91);
-      --panel-2: rgba(255,255,255,.06);
-      --accent: #f6f6f8;
-      --good: #68d99c;
-      --warn: #ffcc71;
-      --danger: #ff858b;
-      --shadow: 0 22px 65px rgba(0,0,0,.56);
-      --visual-height: 100dvh;
-      --visual-top: 0px;
-    }
-    html[data-theme="light"] {
-      color-scheme: light;
-      --bg: #e9e9ed;
-      --fg: #18181b;
-      --muted: #62626b;
-      --subtle: #898991;
-      --line: rgba(0,0,0,.12);
-      --panel: rgba(250,250,252,.93);
-      --panel-2: rgba(0,0,0,.055);
-      --accent: #27272d;
-      --good: #16834c;
-      --warn: #996100;
-      --danger: #bd3444;
-      --shadow: 0 22px 65px rgba(25,25,35,.15);
-    }
-    * { box-sizing: border-box; }
-    html { overflow: hidden; overscroll-behavior: none; }
-    html, body { width: 100%; height: 100%; min-height: 100%; margin: 0; }
-    body {
-      overflow: hidden;
-      color: var(--fg);
-      background-color: var(--bg);
-      background-image: radial-gradient(color-mix(in srgb,var(--fg) 12%,transparent) 1px, transparent 1.35px);
-      background-size: 24px 24px;
-      font: 14px/1.48 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
-      -webkit-font-smoothing: antialiased;
-      transition: background-color .2s ease, color .2s ease;
-    }
-    button, textarea { font: inherit; }
-    button { color: inherit; }
-    .app { position: fixed; top: var(--visual-top, 0px); left: 0; right: 0; height: var(--visual-height, 100dvh); min-height: 0; display: flex; gap: 0; }
-    .chat {
-      width: min(430px, 39vw); min-width: 335px; flex-shrink: 0; height: 100%; min-height: 0;
-      display: flex; flex-direction: column; border-right: 1px solid rgba(255,255,255,.045);
-      background: color-mix(in srgb,var(--bg) 84%,transparent);
-    }
-    .chat-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: calc(env(safe-area-inset-top, 0px) + 13px) 16px 10px; }
-    .identity {
-      display: flex; align-items: center; gap: 10px; padding: 7px 14px 7px 8px; border-radius: 22px;
-      background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.12);
-      backdrop-filter: blur(22px) saturate(160%); -webkit-backdrop-filter: blur(22px) saturate(160%);
-    }
-    .brand-avatar {
-      width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center;
-      background: linear-gradient(135deg,#fff,#92929a); color: #050506; font-size: 15px; font-weight: 750;
-      box-shadow: inset 0 1px 0 rgba(255,255,255,.9),0 5px 18px rgba(255,255,255,.12);
-    }
-    .identity-copy { min-width: 0; }
-    .contact { font-size: 13px; font-weight: 700; letter-spacing: -.01em; }
-    .identity-sub { display: block; margin-top: 1px; color: var(--muted); font-size: 10px; }
-    .head-actions { display: flex; align-items: center; gap: 5px; }
-    .icon-button {
-      width: 34px; height: 34px; border: 1px solid transparent; border-radius: 50%; display: grid; place-items: center;
-      background: transparent; color: var(--muted); cursor: pointer; transition: .18s ease;
-    }
-    .icon-button:hover { background: var(--panel-2); color: var(--fg); }
-    .icon-button svg { width: 17px; height: 17px; }
-    button:focus-visible, textarea:focus-visible { outline: 2px solid var(--fg); outline-offset: 3px; }
-    .model-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 20px 7px; color: var(--subtle); font-size: 10px; }
-    .model-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 62%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-    .model-chip .tiny-dot { width: 6px; height: 6px; flex: 0 0 auto; border-radius: 50%; background: var(--good); }
-    .model-line button { padding: 3px 8px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--muted); cursor: pointer; font-size: 10px; }
-    .model-line button:hover { color: var(--fg); background: var(--panel-2); }
-    .thread {
-      flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
-      padding: 8px 13px 15px; display: flex; flex-direction: column; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.2) transparent;
-    }
-    .stamp { align-self: center; margin: 12px 0 14px; color: var(--subtle); font-size: 10px; font-weight: 550; }
-    .row { display: flex; width: 100%; }
-    .row.me { justify-content: flex-end; }
-    .row.ai { justify-content: flex-start; flex-direction: column; align-items: flex-start; gap: 4px; }
-    .bubble {
-      position: relative; max-width: 82%; margin: 2px 0; padding: 9px 14px; border-radius: 21px;
-      font-size: 14px; line-height: 1.43; white-space: pre-wrap; overflow-wrap: anywhere; overflow: hidden;
-      animation: pop .23s cubic-bezier(.2,.9,.3,1.2) both;
-    }
-    .bubble::before { content:""; position:absolute; inset:0; border-radius:inherit; background:linear-gradient(180deg,rgba(255,255,255,.32),transparent 58%); pointer-events:none; }
-    .bubble > * { position: relative; }
-    .me .bubble {
-      color: #08080a; background: linear-gradient(180deg,rgba(255,255,255,.96),rgba(226,226,232,.8));
-      border: 1px solid rgba(255,255,255,.96);
-      box-shadow: inset 0 1px 0 #fff,inset 0 -1px 0 rgba(0,0,0,.06),0 8px 24px rgba(255,255,255,.075);
-      backdrop-filter: blur(22px) saturate(180%); -webkit-backdrop-filter: blur(22px) saturate(180%);
-    }
-    .ai .bubble {
-      color: var(--fg); background: linear-gradient(180deg,rgba(55,55,62,.9),rgba(14,14,17,.86));
-      border: 1px solid rgba(255,255,255,.2);
-      box-shadow: inset 0 1px 0 rgba(255,255,255,.22),inset 0 -1px 0 rgba(0,0,0,.45),0 8px 24px rgba(0,0,0,.44);
-      backdrop-filter: blur(22px) saturate(160%); -webkit-backdrop-filter: blur(22px) saturate(160%);
-    }
-    .continue-button { margin: 0 0 7px 4px; padding: 6px 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel-2); color: var(--muted); cursor: pointer; font: inherit; font-size: 11px; font-weight: 650; transition: background .15s ease,color .15s ease,opacity .15s ease; }
-    .continue-button:hover { background: rgba(255,255,255,.16); color: var(--fg); }
-    .continue-button:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
-    html[data-theme="light"] .continue-button { background: rgba(0,0,0,.055); }
-    html[data-theme="light"] .continue-button:hover { background: rgba(0,0,0,.1); }
-    html[data-theme="light"] .ai .bubble { background: linear-gradient(180deg,rgba(255,255,255,.97),rgba(237,237,242,.92)); border-color: rgba(0,0,0,.12); box-shadow: inset 0 1px 0 #fff,0 8px 24px rgba(0,0,0,.07); }
-    html[data-theme="light"] .ai .bubble::before { background: linear-gradient(180deg,rgba(255,255,255,.5),transparent 58%); }
-    .thinking { display: inline-flex; gap: 5px; padding: 5px 2px; }
-    .thinking span { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .75; animation: pulse 1.2s infinite ease-in-out; }
-    .thinking span:nth-child(2) { animation-delay: .15s; }.thinking span:nth-child(3) { animation-delay: .3s; }
-    @keyframes pulse { 0%,80%,100% { opacity:.3; transform:scale(.85); } 40% { opacity:1; transform:scale(1); } }
-    @keyframes pop { from { opacity:0; transform:scale(.94) translateY(5px); } to { opacity:1; transform:none; } }
-    .engine-progress { margin: 4px 14px 10px; padding: 10px 12px; border: 1px solid rgba(255,255,255,.12); border-radius: 14px; background: rgba(255,255,255,.055); backdrop-filter: blur(16px); }
-    .engine-progress[hidden] { display: none; }
-    .engine-progress-head { display:flex; justify-content:space-between; gap:10px; margin-bottom:7px; color:var(--muted); font-size:10px; }
-    .engine-progress-head strong { color:var(--fg); font-variant-numeric:tabular-nums; }
-    .track { height:4px; border-radius:999px; overflow:hidden; background:rgba(255,255,255,.12); }
-    .fill { width:0; height:100%; border-radius:inherit; background:linear-gradient(90deg,#aaaab3,#fff); transition:width .3s ease; position:relative; }
-    .fill::after { content:""; position:absolute; inset:0; background:linear-gradient(90deg,transparent,rgba(255,255,255,.7),transparent); transform:translateX(-100%); animation:sheen 1.5s infinite; }
-    @keyframes sheen { to { transform:translateX(100%); } }
-    .engine-note { margin:6px 0 0; color:var(--subtle); font-size:9px; }
-    .composer-wrap { padding: 8px 14px calc(env(safe-area-inset-bottom, 0px) + 15px); }
-    .composer { display:flex; align-items:flex-end; gap:8px; }
-    .field {
-      flex:1; display:flex; align-items:flex-end; min-height:42px; padding:4px 12px 4px 15px; border-radius:22px;
-      background:rgba(255,255,255,.075); border:1px solid rgba(255,255,255,.16);
-      backdrop-filter:blur(22px) saturate(160%); -webkit-backdrop-filter:blur(22px) saturate(160%);
-      box-shadow:inset 0 1px 0 rgba(255,255,255,.1);
-    }
-    .field textarea { flex:1; min-width:0; max-height:140px; resize:none; border:0; outline:none; padding:7px 0; background:transparent; color:var(--fg); font:inherit; font-size:16px; line-height:1.4; }
-    .field textarea::placeholder { color:rgba(255,255,255,.43); }
-    html[data-theme="light"] .field textarea::placeholder { color:rgba(20,20,25,.42); }
-    .send-button { width:35px; height:35px; flex:0 0 35px; display:grid; place-items:center; border:0; border-radius:50%; color:#09090a; background:linear-gradient(180deg,#fff,#d7d7dc); box-shadow:inset 0 1px 0 #fff,0 4px 12px rgba(255,255,255,.14); cursor:pointer; transition:transform .15s,opacity .15s; }
-    .send-button:disabled { opacity:.3; cursor:default; }.send-button:hover:not(:disabled) { transform:scale(1.05); }
-    .send-button svg { width:16px; height:16px; }
-    .chat-foot { padding:0 12px 4px; color:var(--subtle); text-align:center; font-size:9px; }
-    .stage {
-      flex:1; min-width:0; min-height:0; position:relative; margin:14px; border-radius:24px;
-      border:1px solid rgba(255,255,255,.09); overflow:hidden; background:rgba(255,255,255,.018);
-    }
-    .window {
-      position:absolute; inset:22px 22px 62px; display:flex; flex-direction:column; overflow:hidden;
-      border:1px solid rgba(255,255,255,.11); border-radius:15px; background:var(--panel); box-shadow:var(--shadow);
-      backdrop-filter:blur(24px) saturate(140%); -webkit-backdrop-filter:blur(24px) saturate(140%);
-    }
-    .titlebar { height:31px; flex:0 0 31px; display:flex; align-items:center; gap:6px; padding:0 12px; border-bottom:1px solid rgba(255,255,255,.04); }
-    .traffic { width:9px; height:9px; border-radius:50%; }.traffic.red{background:#ff5f57}.traffic.yellow{background:#febc2e}.traffic.green{background:#28c840}
-    .window-caption { margin-left:auto; margin-right:auto; padding-right:44px; color:var(--subtle); font-size:10px; letter-spacing:.01em; }
-    .tabbar { display:flex; align-items:center; gap:7px; padding:9px 12px 8px; border-bottom:1px solid rgba(255,255,255,.06); }
-    .tab { display:flex; align-items:center; gap:7px; min-width:0; padding:6px 10px; border:1px solid rgba(255,255,255,.08); border-radius:8px; color:var(--fg); background:rgba(255,255,255,.075); font-size:10px; }
-    .tab-dot { width:8px; height:8px; flex:0 0 auto; border-radius:3px; background:linear-gradient(135deg,#fff,#878792); }
-    .tab-title { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
-    .urlbar { display:flex; align-items:center; gap:9px; min-width:0; margin:0 12px 10px; padding:7px 10px; border-radius:8px; background:rgba(255,255,255,.065); color:var(--muted); font-size:10px; }
-    .url-lock { color:var(--good); flex:0 0 auto; }.url-text { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    .workspace { flex:1; min-height:0; overflow:auto; padding:clamp(18px,4vw,42px); }
-    .workspace-eyebrow { display:flex; align-items:center; gap:8px; color:var(--muted); text-transform:uppercase; letter-spacing:.13em; font-size:9px; font-weight:650; }
-    .workspace-eyebrow .secure-dot { width:6px;height:6px;border-radius:50%;background:var(--good);box-shadow:0 0 10px color-mix(in srgb,var(--good) 60%,transparent); }
-    .workspace h1 { margin:13px 0 8px; font-size:clamp(23px,3.2vw,38px); line-height:1.1; letter-spacing:-.055em; font-weight:600; }
-    .workspace-intro { max-width:590px; margin:0; color:var(--muted); font-size:13px; line-height:1.65; }
-    .workspace-rule { height:1px; margin:24px 0; background:rgba(255,255,255,.08); }
-    .workspace-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; max-width:750px; }
-    .info-card { min-height:92px; padding:14px; border:1px solid rgba(255,255,255,.085); border-radius:12px; background:rgba(255,255,255,.035); }
-    .info-label { color:var(--subtle); font-size:9px; text-transform:uppercase; letter-spacing:.1em; }
-    .info-value { margin-top:9px; color:var(--fg); font-size:13px; font-weight:600; overflow-wrap:anywhere; }
-    .info-note { margin-top:4px; color:var(--muted); font-size:10px; }
-    .task-card { max-width:750px; margin-top:10px; padding:14px; border:1px solid rgba(255,255,255,.085); border-radius:12px; background:rgba(255,255,255,.035); }
-    .task-card p { margin:8px 0 0; color:var(--muted); font-size:12px; line-height:1.6; white-space:pre-wrap; overflow-wrap:anywhere; }
-    .statusbar { position:absolute; left:24px; right:24px; bottom:20px; display:flex; align-items:center; gap:10px; color:var(--muted); font-size:11px; white-space:nowrap; overflow:hidden; }
-    .status-text { min-width:0; overflow:hidden; text-overflow:ellipsis; }
-    .pulse { width:7px; height:7px; flex:0 0 auto; border-radius:50%; background:var(--good); box-shadow:0 0 0 0 color-mix(in srgb,var(--good) 50%,transparent); animation:ping 1.7s infinite; }
-    .stage.busy .pulse { background:var(--warn); animation:ping .95s infinite; }
-    @keyframes ping { 70%,100% { box-shadow:0 0 0 8px transparent; } 0% { box-shadow:0 0 0 0 color-mix(in srgb,var(--good) 45%,transparent); } }
-    .stage-status { margin-left:auto; flex:0 0 auto; color:var(--subtle); }
-    .webgpu-banner { margin:10px 0 14px; padding:11px 12px; border:1px solid color-mix(in srgb,var(--danger) 35%,transparent); border-radius:12px; background:color-mix(in srgb,var(--danger) 9%,transparent); color:var(--muted); font-size:12px; }
-    .webgpu-banner strong { color:var(--fg); }
-    .error-overlay,.drawer-backdrop { position:fixed; z-index:50; inset:0; display:grid; place-items:center; padding:20px; background:rgba(0,0,0,.58); backdrop-filter:blur(9px); }
-    .error-overlay[hidden],.drawer-backdrop[hidden] { display:none; }
-    .error-card,.drawer { width:min(100%,460px); padding:25px; border:1px solid var(--line); border-radius:19px; background:var(--panel); box-shadow:var(--shadow); }
-    .error-card h2,.drawer h2 { margin:0 0 8px; font-size:20px; letter-spacing:-.035em; }
-    .error-card p,.drawer-description { margin:0 0 18px; color:var(--muted); font-size:13px; line-height:1.6; }
-    .error-actions,.drawer-actions { display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap; }
-    .primary-button,.secondary-button { padding:9px 12px; border:1px solid var(--line); border-radius:10px; background:rgba(255,255,255,.08); color:var(--fg); cursor:pointer; font-size:12px; font-weight:650; }
-    .primary-button { background:#f2f2f4; color:#08080a; border-color:#fff; }
-    .drawer textarea { width:100%; min-height:190px; resize:vertical; margin:0 0 11px; padding:12px; border:1px solid var(--line); border-radius:12px; background:rgba(255,255,255,.055); color:var(--fg); line-height:1.6; font-size:16px; }
-    .drawer-note { margin:0 0 17px; color:var(--subtle); font-size:10px; line-height:1.5; }
-    .toast { position:fixed; z-index:70; left:50%; bottom:22px; max-width:calc(100% - 30px); transform:translate(-50%,12px); opacity:0; pointer-events:none; padding:10px 14px; border:1px solid var(--line); border-radius:999px; background:var(--panel); box-shadow:var(--shadow); color:var(--fg); font-size:12px; transition:.2s ease; }
-    .toast.show { transform:translate(-50%,0); opacity:1; }
-    .app.keyboard-open .composer-wrap { padding-bottom:8px; }
-    .app.keyboard-open .chat-head { padding-top:8px; }
-    .app.keyboard-open .engine-progress { display:none; }
-    @media (max-width: 820px) {
-      .app { flex-direction:column; }
-      .stage { order:0; flex:0 0 31%; height:31%; min-height:180px; max-height:300px; margin:9px 10px 0; border-radius:19px; }
-      .chat { order:1; width:100%; min-width:0; flex:1; min-height:0; border-right:0; }
-      .chat-head { padding:8px 13px 5px; }
-      .brand-avatar { width:32px; height:32px; }
-      .identity { gap:8px; padding:5px 11px 5px 6px; }
-      .window { inset:10px 10px 38px; border-radius:12px; }
-      .titlebar { height:24px; flex-basis:24px; }
-      .tabbar { padding:5px 8px; }
-      .urlbar { margin:0 8px 7px; padding:5px 8px; }
-      .workspace { padding:12px 16px; }
-      .workspace-eyebrow { font-size:8px; }
-      .workspace h1 { margin:6px 0 4px; font-size:19px; }
-      .workspace-intro { font-size:10px; line-height:1.45; }
-      .workspace-rule { margin:10px 0; }
-      .workspace-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; }
-      .info-card { min-height:52px; padding:7px 9px; }
-      .info-label { font-size:7px; }.info-value { margin-top:3px; font-size:10px; }.info-note { display:none; }
-      .task-card { display:none; }
-      .statusbar { left:14px; right:14px; bottom:10px; font-size:9px; }
-      .engine-progress { margin-bottom:6px; }
-      .composer-wrap { padding-bottom:calc(env(safe-area-inset-bottom, 0px) + 9px); }
-      .chat-foot { display:none; }
-    }
-    @media (max-width:420px) {
-      .head-actions { gap:0; }.icon-button { width:31px;height:31px; }
-      .identity-sub { font-size:9px; }
-      .model-line { padding-left:15px;padding-right:15px; }
-      .stage { flex-basis:27%; height:27%; min-height:158px; }
-      .workspace { padding:10px 12px; }
-      .workspace-intro { max-width:100%; }
-      .workspace-grid { gap:5px; }
-      .info-card { padding:6px; }
-    }
-    @media (prefers-reduced-motion: reduce) { *,*::before,*::after { animation-duration:.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.01ms!important; } }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Qwen 3.5 0.8B - WebLLM</title>
 </head>
 <body>
-  <div class="app">
-    <aside class="stage" id="stage" aria-label="Local AI workspace status">
-      <div class="window">
-        <div class="titlebar"><i class="traffic red"></i><i class="traffic yellow"></i><i class="traffic green"></i><span class="window-caption">Fellow · Private workspace</span></div>
-        <div class="tabbar"><div class="tab"><span class="tab-dot"></span><span class="tab-title">Your local session</span></div></div>
-        <div class="urlbar"><span class="url-lock" aria-hidden="true">◆</span><span class="url-text">This conversation stays on this device</span></div>
-        <div class="workspace">
-          <div class="workspace-eyebrow"><span class="secure-dot"></span>Local AI workspace</div>
-          <h1 id="workspaceTitle">A private space<br>to think out loud.</h1>
-          <p class="workspace-intro" id="workspaceIntro">Fellow runs its language model in your browser. Your prompts are processed on this device rather than sent to a chat backend.</p>
-          <div class="workspace-rule"></div>
-          <div class="workspace-grid">
-            <article class="info-card"><div class="info-label">Active model</div><div class="info-value" id="workspaceModel">Preparing model…</div><div class="info-note">WebGPU accelerated</div></article>
-            <article class="info-card"><div class="info-label">Runtime</div><div class="info-value" id="workspaceRuntime">Warming up</div><div class="info-note">In this browser</div></article>
-            <article class="info-card"><div class="info-label">Privacy</div><div class="info-value">On-device</div><div class="info-note">No chat backend</div></article>
-            <article class="info-card"><div class="info-label">Session</div><div class="info-value" id="workspaceSession">Ready when you are</div><div class="info-note">Stored locally</div></article>
-          </div>
-          <article class="task-card"><div class="info-label" id="taskLabel">Current activity</div><p id="taskText">Your message history stays in this browser. Start a chat on the left and Fellow will respond as the model generates.</p></article>
-        </div>
-      </div>
-      <div class="statusbar"><span class="pulse"></span><span class="status-text" id="stageStatus">Starting local engine</span><span class="stage-status" id="stageStatusRight">Private session</span></div>
-    </aside>
 
-    <section class="chat" aria-label="Fellow chat">
-      <header class="chat-head">
-        <div class="identity"><div class="brand-avatar" aria-hidden="true">F</div><div class="identity-copy"><div class="contact">Fellow</div><span class="identity-sub">Private local assistant</span></div></div>
-        <div class="head-actions">
-          <button class="icon-button" id="instructionsBtn" type="button" aria-label="Assistant instructions" title="Assistant instructions"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 5.5h16M4 12h16M4 18.5h10"/><circle cx="18" cy="18" r="3"/><path d="M18 16.5v3M16.5 18h3"/></svg></button>
-          <button class="icon-button" id="themeBtn" type="button" aria-label="Switch color theme" title="Toggle theme"><svg id="themeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg></button>
-          <button class="icon-button" id="clearBtn" type="button" aria-label="Clear chat" title="Clear chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 14h10l1-14M9 7V4h6v3"/></svg></button>
-        </div>
-      </header>
-      <div class="model-line"><span class="model-chip"><span class="tiny-dot" id="modelDot"></span><span id="modelLabel">Connecting to WebGPU…</span></span><button id="newChatBtn" type="button">New chat</button></div>
-      <div class="engine-progress" id="engineProgress" aria-live="polite">
-        <div class="engine-progress-head"><span id="progressStatus">Preparing your local AI…</span><strong id="progressPercent">0%</strong></div>
-        <div class="track"><div class="fill" id="progressFill"></div></div>
-        <p class="engine-note">The chat is ready now. You can write while the local model finishes loading.</p>
-      </div>
-      <main class="thread" id="thread" aria-live="polite" aria-label="Conversation"></main>
-      <div class="composer-wrap">
-        <form class="composer" id="composerForm">
-          <div class="field"><textarea id="promptInput" rows="1" aria-label="Message" placeholder="iMessage" autocomplete="off"></textarea></div>
-          <button class="send-button" id="sendBtn" type="submit" aria-label="Send message" disabled><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-        </form>
-        <div class="chat-foot">Unlimited messages · Local AI · Enter to send, Shift + Enter for a new line</div>
-      </div>
-    </section>
-  </div>
+<h1>Qwen 3.5 0.8B (WebLLM)</h1>
 
-  <section class="error-overlay" id="errorOverlay" hidden><div class="error-card" id="errorCard"></div></section>
-  <div class="drawer-backdrop" id="drawerBackdrop" hidden>
-    <section class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
-      <h2 id="drawerTitle">Assistant instructions</h2>
-      <p class="drawer-description">Give Fellow a personality, rules, or extra context for this chat.</p>
-      <textarea id="systemPromptInput" placeholder="Example: You are a patient study coach. Explain ideas with simple examples and ask one question at a time."></textarea>
-      <p class="drawer-note">Saved only in this browser and included with each message. Clear this field to use Fellow’s default instructions.</p>
-      <div class="drawer-actions"><button class="secondary-button" id="resetPromptBtn" type="button">Reset</button><button class="secondary-button" id="closeDrawerBtn" type="button">Cancel</button><button class="primary-button" id="savePromptBtn" type="button">Save</button></div>
-    </section>
-  </div>
-  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+<p id="status">Loading model... (first load downloads about 650 MB)</p>
+<progress id="bar" max="1" value="0"></progress>
 
-  <script type="module">
-    const MODEL_PRIMARY = "Qwen3-4B-q4f16_1-MLC";
-    const MODEL_BALANCED = "Qwen3-1.7B-q4f16_1-MLC";
-    const MODEL_QUICK = "Qwen2.5-0.5B-Instruct-q4f16_1-MLC";
-    const MODEL_NAMES = {
-      [MODEL_PRIMARY]: "Qwen3 · 4B",
-      [MODEL_BALANCED]: "Qwen3 · 1.7B",
-      [MODEL_QUICK]: "Qwen2.5 · 0.5B"
-    };
-    const modelNameFor = (modelId) => MODEL_NAMES[modelId] || "Local model";
-    const smallerModelFor = (modelId) => modelId === MODEL_PRIMARY ? MODEL_BALANCED : modelId === MODEL_BALANCED ? MODEL_QUICK : null;
-    const DEFAULT_SYSTEM = "You are Fellow, a warm, capable, resourceful assistant. Be naturally helpful with ordinary allowed requests—especially coding, writing, planning, and explanations. Do not reflexively say you cannot help just because a request is broad or difficult: make a concrete useful start, state reasonable assumptions, and ask one focused question only if something essential is missing. For code tasks, aim to provide a complete, usable result rather than a fragment; if the response reaches its length limit, stop at a clean boundary and offer to continue. Be accurate, state uncertainty, never invent facts, sources, or tool use, and follow safety rules. Keep the tone conversational and concise; use 👍 sparingly when genuine agreement fits.";
-    const STORE = { messages:"fellow.messages.v1", system:"fellow.system.v1", theme:"fellow.theme.v1", wasReady:"fellow.engine-ready.v1" };
-    const $ = (selector) => document.querySelector(selector);
-    const thread = $("#thread"), promptInput = $("#promptInput"), sendBtn = $("#sendBtn");
-    const progressFill = $("#progressFill"), progressPercent = $("#progressPercent"), progressStatus = $("#progressStatus");
-    let engine = null, isReady = false, isGenerating = false, activeModelId = null, toastTimer;
-    let savedMessages = loadMessages(), systemPrompt = localStorage.getItem(STORE.system) ?? "";
+<pre id="log"></pre>
 
-    function loadMessages() { try { const value = JSON.parse(localStorage.getItem(STORE.messages)); return Array.isArray(value) ? value : []; } catch { return []; } }
-    function persistMessages() { try { localStorage.setItem(STORE.messages, JSON.stringify(savedMessages.slice(-60))); } catch { toast("Storage is full; this chat may not persist."); } }
-    function toast(message) { const el = $("#toast"); el.textContent = message; el.classList.add("show"); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove("show"), 2800); }
-    function setWorkspaceStatus(message, busy = false) { $("#stageStatus").textContent = message; $("#stage").classList.toggle("busy", busy); }
-    function setProgress(value, label) {
-      const percent = Math.max(0, Math.min(100, Math.round(value * 100)));
-      progressFill.style.width = percent + "%"; progressPercent.textContent = percent + "%";
-      if (label) progressStatus.textContent = label;
-    }
-    function resizeInput() { promptInput.style.height = "auto"; promptInput.style.height = Math.min(promptInput.scrollHeight, 140) + "px"; }
-    function updateSendState() { sendBtn.disabled = !isReady || isGenerating || !promptInput.value.trim(); }
-    const thinkingHTML = '<span class="thinking" aria-label="Fellow is responding"><span></span><span></span><span></span></span>';
+<p>
+  <input id="input" type="text" size="40" placeholder="Type a message" disabled>
+  <button id="send" disabled>Send</button>
+</p>
 
-    function appendStamp(text) { const stamp = document.createElement("div"); stamp.className = "stamp"; stamp.textContent = text; thread.appendChild(stamp); }
-    function addMessage(role, content, options = {}) {
-      const row = document.createElement("div"); row.className = "row " + (role === "user" ? "me" : "ai");
-      const bubble = document.createElement("div"); bubble.className = "bubble";
-      if (options.thinking) bubble.innerHTML = thinkingHTML; else bubble.textContent = String(content ?? "");
-      row.appendChild(bubble); thread.appendChild(row); thread.scrollTop = thread.scrollHeight;
-      return bubble;
-    }
-    function renderHistory() {
-      thread.replaceChildren();
-      if (!savedMessages.length) {
-        appendStamp("Today · " + new Date().toLocaleTimeString([], { hour:"numeric", minute:"2-digit" }));
-        addMessage("assistant", "Hi, I’m Fellow. I’m here with you, running privately on this device.");
-        return;
-      }
-      savedMessages.forEach((message) => addMessage(message.role, message.content));
-    }
-    function modelReady(modelId) {
-      isReady = true;
-      activeModelId = modelId;
-      const modelName = modelNameFor(modelId);
-      $("#modelLabel").textContent = modelName + " · Local";
-      $("#workspaceModel").textContent = modelName;
-      $("#workspaceRuntime").textContent = "Ready · WebGPU";
-      $("#workspaceSession").textContent = "Private and local";
-      $("#modelDot").style.background = "var(--good)";
-      $("#engineProgress").hidden = true;
-      setWorkspaceStatus("Local model ready", false);
-      $("#stageStatusRight").textContent = "On-device inference";
-      $("#taskLabel").textContent = "Session status";
-      $("#taskText").textContent = "The local model is ready. Prompts and responses stay in this browser; no chat backend is used.";
-      updateSendState();
-    }
-    function prefersBalancedModel() {
-      const memory = Number(navigator.deviceMemory), cores = Number(navigator.hardwareConcurrency);
-      const mobile = navigator.userAgentData?.mobile ?? /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-      return Boolean(mobile) || (Number.isFinite(memory) && memory > 0 && memory <= 8) || (Number.isFinite(cores) && cores > 0 && cores <= 4);
-    }
-    async function startModel(modelId, isMemoryFallback = false) {
-      activeModelId = null;
-      const modelName = modelNameFor(modelId);
-      const smallerModel = smallerModelFor(modelId);
-      const loadingLabel = modelId === MODEL_PRIMARY ? "Loading smarter model" : modelId === MODEL_BALANCED ? "Loading balanced model" : "Loading compact fallback";
-      $("#modelLabel").textContent = loadingLabel + "…";
-      $("#workspaceModel").textContent = modelName;
-      $("#workspaceRuntime").textContent = "Initializing";
-      $("#modelDot").style.background = "var(--warn)";
-      $("#engineProgress").hidden = false;
-      $("#taskLabel").textContent = "Local model setup";
-      $("#taskText").textContent = isMemoryFallback
-        ? `A larger model reached a device resource limit. Fellow is retrying with ${modelName}.`
-        : modelId === MODEL_PRIMARY
-          ? "Preparing Fellow’s most capable local model. Its first download is larger and may take longer; later visits can reuse the browser cache."
-          : modelId === MODEL_BALANCED
-            ? "A balanced local model is selected for mobile or lower-resource devices, improving capability while keeping memory and startup demands lower."
-            : "A compact compatibility model is being loaded because the stronger local model exceeded available device resources.";
-      setWorkspaceStatus(`Preparing ${modelName}`, true);
-      try {
-        const webllm = await import("https://esm.run/@mlc-ai/web-llm");
-        engine = await webllm.CreateMLCEngine(modelId, {
-          initProgressCallback: (report) => {
-            const progress = Number.isFinite(report?.progress) ? report.progress : 0;
-            const label = report?.text || (progress > 0 ? "Downloading model files…" : "Preparing your local AI…");
-            setProgress(progress, label);
-            if (progress > 0) { $("#modelLabel").textContent = `${modelName} · ${Math.round(progress * 100)}%`; setWorkspaceStatus("Setting up model · " + Math.round(progress * 100) + "%", true); }
-          }
-        });
-        try { localStorage.setItem(STORE.wasReady, "1"); } catch {}
-        setProgress(1, "Ready"); modelReady(modelId);
-        if (isMemoryFallback) toast("Ready with the smaller model for this device.");
-      } catch (error) {
-        engine = null; console.error("WebLLM initialization error:", error);
-        const message = String(error?.message || error || "");
-        const memoryFailure = /memory|allocat|out of memory|oom|gpu.{0,20}(device|buffer|heap)|buffer.{0,20}(size|alloc)|device lost|requestdevice|resource limit|insufficient/i.test(message);
-        if (smallerModel && memoryFailure) return startModel(smallerModel, true);
-        showInitError(modelId, smallerModel);
-      }
-    }
-    function showInitError(failedModel, smallerModel) {
-      isReady = false; $("#engineProgress").hidden = true; $("#modelDot").style.background = "var(--danger)";
-      $("#modelLabel").textContent = "Model needs attention"; $("#workspaceRuntime").textContent = "Setup paused";
-      setWorkspaceStatus("Model setup paused", false);
-      const errorCard = $("#errorCard");
-      errorCard.innerHTML = `<h2>Couldn’t start the local model</h2><p>${smallerModel ? "This model could not initialize. You can retry it or choose a smaller model. Check WebGPU support, internet access, and available device memory." : "The smallest available model could not initialize. Check WebGPU support, internet access, and available device memory, then retry."}</p><div class="error-actions">${smallerModel ? '<button class="primary-button" id="trySmallBtn" type="button">Use smaller model</button>' : ""}<button class="secondary-button" id="retryBtn" type="button">Retry</button></div>`;
-      $("#errorOverlay").hidden = false;
-      $("#retryBtn").addEventListener("click", () => { $("#errorOverlay").hidden = true; startModel(failedModel); });
-      const small = $("#trySmallBtn"); if (small) small.addEventListener("click", () => { $("#errorOverlay").hidden = true; startModel(smallerModel, true); });
-    }
-    function modelMessages() {
-      const system = { role:"system", content:systemPrompt.trim() || DEFAULT_SYSTEM };
-      const maxPromptChars = 3800;
-      const lastUserIndex = savedMessages.reduce((last, message, index) => message.role === "user" ? index : last, -1);
-      const selected = new Map();
-      let chars = system.content.length;
-      if (lastUserIndex >= 0) {
-        const lastUser = savedMessages[lastUserIndex];
-        selected.set(lastUserIndex, { role:"user", content:String(lastUser.content ?? "") });
-        chars += String(lastUser.content ?? "").length;
-      }
-      for (let index = savedMessages.length - 1; index >= 0 && chars < maxPromptChars; index--) {
-        if (index === lastUserIndex) continue;
-        const message = savedMessages[index];
-        let content = String(message.content ?? "");
-        const remaining = maxPromptChars - chars;
-        if (content.length > remaining) {
-          if (message.role === "assistant" && index > lastUserIndex && remaining > 0) content = content.slice(-remaining);
-          else break;
-        }
-        selected.set(index, { role:message.role, content });
-        chars += content.length;
-      }
-      const history = [...selected.entries()].sort(([a], [b]) => a - b).map(([, message]) => message);
-      return [system, ...history];
-    }
-    function addContinueButton(bubble, hasPartial, attemptHasPartial, originalPrompt) {
-      const row = bubble.closest(".row");
-      const button = document.createElement("button");
-      button.type = "button"; button.className = "continue-button"; button.textContent = "Continue";
-      button.setAttribute("aria-label", hasPartial ? "Continue the previous response" : "Retry the last request");
-      button.title = hasPartial ? "Continue from the saved response" : "Retry the last request";
-      button.addEventListener("click", () => {
-        if (isGenerating) return;
-        if (attemptHasPartial) button.remove(); else row.remove();
-        sendMessage("", { continuation:true, hasPartial, originalPrompt });
-      });
-      row.appendChild(button);
-    }
-    async function sendMessage(text, options = {}) {
-      const continuation = options.continuation === true;
-      const lastUserMessage = continuation ? options.originalPrompt || [...savedMessages].reverse().find((message) => message.role === "user")?.content || "" : "";
-      const content = continuation ? lastUserMessage : String(text ?? "").trim();
-      if ((!continuation && !content) || !isReady || isGenerating || (continuation && !content)) return;
-      if (!continuation) {
-        thread.querySelectorAll(".continue-button").forEach((button) => button.remove());
-        if (!savedMessages.length) thread.replaceChildren();
-        savedMessages.push({ role:"user", content }); persistMessages(); addMessage("user", content);
-        promptInput.value = ""; resizeInput();
-      }
-      isGenerating = true; updateSendState();
-      const bubble = addMessage("assistant", "", { thinking:true });
-      $("#workspaceTitle").textContent = "Thinking with you.";
-      $("#workspaceIntro").textContent = "Fellow is generating a response locally. This is model inference, not a web search or remote service.";
-      $("#taskLabel").textContent = continuation ? "Continuing response" : "Current prompt"; $("#taskText").textContent = content;
-      $("#workspaceSession").textContent = continuation ? "Continuing response" : "Generating response"; setWorkspaceStatus(continuation ? "Continuing locally" : "Generating locally", true);
-      let answer = "", stoppedByLengthLimit = false;
-      try {
-        const messages = modelMessages();
-        if (continuation) messages.push({ role:"user", content:options.hasPartial
-          ? "Continue your previous answer to my original request from exactly where it stopped. Do not repeat the completed portion; finish the task clearly."
-          : "Please retry my original request and provide the answer. If it is lengthy, give the most useful complete part first." });
-        const stream = await engine.chat.completions.create({
-          messages, stream:true, temperature:0.7, max_tokens:1536,
-          ...(activeModelId?.startsWith("Qwen3-") ? { enable_thinking:false } : {})
-        });
-        for await (const chunk of stream) {
-          const choice = chunk?.choices?.[0];
-          if (choice?.finish_reason === "length") stoppedByLengthLimit = true;
-          const delta = choice?.delta?.content;
-          if (typeof delta === "string" && delta) { answer += delta; bubble.textContent = answer; thread.scrollTop = thread.scrollHeight; }
-        }
-        if (!answer.trim()) throw new Error("The local model returned an empty response");
-        bubble.textContent = answer; savedMessages.push({ role:"assistant", content:answer }); persistMessages();
-        if (stoppedByLengthLimit) {
-          $("#workspaceTitle").textContent = "Let’s finish that.";
-          $("#workspaceIntro").textContent = "Fellow reached the response length limit. Your answer is saved; tap Continue to finish the same request.";
-          $("#taskLabel").textContent = "Response needs continuation"; $("#taskText").textContent = content;
-          $("#workspaceSession").textContent = "Tap Continue to finish"; setWorkspaceStatus("Ready to continue", false);
-          addContinueButton(bubble, true, true, content);
-          toast("Response reached its length limit. Tap Continue to finish.");
-        } else {
-          $("#workspaceTitle").textContent = "A little more clarity.";
-          $("#workspaceIntro").textContent = "Your response was generated in this browser and saved only in this local conversation.";
-          $("#taskLabel").textContent = "Last prompt"; $("#taskText").textContent = content;
-          $("#workspaceSession").textContent = "Response complete"; setWorkspaceStatus("Response ready · Local", false);
-        }
-      } catch (error) {
-        console.error("Generation error:", error);
-        const attemptHasPartial = Boolean(answer.trim());
-        const hasPartial = attemptHasPartial || options.hasPartial === true;
-        if (attemptHasPartial) {
-          bubble.textContent = answer;
-          savedMessages.push({ role:"assistant", content:answer }); persistMessages();
-          $("#workspaceTitle").textContent = "Your response paused.";
-          $("#workspaceIntro").textContent = "The local model stream stopped unexpectedly. The text it generated has been kept in this conversation; you can ask Fellow to continue.";
-          $("#taskLabel").textContent = "Partial response saved"; $("#taskText").textContent = content;
-          $("#workspaceSession").textContent = "Partial answer saved"; setWorkspaceStatus("Partial answer saved", false);
-        } else {
-          bubble.textContent = options.hasPartial ? "I couldn’t continue just now. Your earlier text is still saved." : "I couldn’t generate a response that time.";
-          $("#workspaceSession").textContent = "Ready for another try"; setWorkspaceStatus("Generation interrupted", false);
-          toast(options.hasPartial ? "Fellow couldn’t continue yet. Your earlier text is saved; tap Continue to retry." : "The response stopped before any text arrived. Tap Continue to retry.");
-        }
-        addContinueButton(bubble, hasPartial, attemptHasPartial, content);
-      } finally { isGenerating = false; updateSendState(); promptInput.focus(); }
-    }
-    function clearChat() {
-      if (isGenerating) { toast("Wait for the current response before clearing the chat."); return; }
-      savedMessages = []; persistMessages(); renderHistory();
-      $("#workspaceTitle").innerHTML = "A private space<br>to think out loud.";
-      $("#workspaceIntro").textContent = "Fellow runs its language model in your browser. Your prompts are processed on this device rather than sent to a chat backend.";
-      $("#taskLabel").textContent = "Current activity"; $("#taskText").textContent = "Your message history stays in this browser. Start a chat on the left and Fellow will respond as the model generates.";
-      $("#workspaceSession").textContent = isReady ? "Ready when you are" : "Preparing local model"; toast("Chat cleared on this device.");
-    }
-    function applyTheme(theme) {
-      document.documentElement.dataset.theme = theme;
-      try { localStorage.setItem(STORE.theme, theme); } catch {}
-      const light = theme === "light";
-      $("#themeBtn").setAttribute("aria-label", light ? "Switch to dark theme" : "Switch to light theme");
-      $("#themeIcon").innerHTML = light ? '<path d="M20.2 15.4A8.5 8.5 0 0 1 8.6 3.8 8.6 8.6 0 1 0 20.2 15.4Z"/><path d="m16.8 3 .6 1.6L19 5.2l-1.6.6-.6 1.6-.6-1.6-1.6-.6 1.6-.6.6-1.6Z"/>' : '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/>';
-    }
-    function openDrawer() { $("#systemPromptInput").value = systemPrompt; $("#drawerBackdrop").hidden = false; $("#systemPromptInput").focus(); }
-    function closeDrawer() { $("#drawerBackdrop").hidden = true; }
-    let syncRaf = 0;
-    function syncKeyboardViewport() {
-      cancelAnimationFrame(syncRaf);
-      syncRaf = requestAnimationFrame(() => {
-        const viewport = window.visualViewport;
-        const root = document.documentElement;
-        const height = viewport ? viewport.height : window.innerHeight;
-        const top = viewport ? viewport.offsetTop : 0;
-        const keyboardOpen = window.innerHeight - height > 110 || (document.activeElement === promptInput && height < window.screen.height * 0.75);
-        root.style.setProperty("--visual-height", height + "px");
-        root.style.setProperty("--visual-top", top + "px");
-        $(".app").classList.toggle("keyboard-open", keyboardOpen);
-        if (window.scrollY || document.documentElement.scrollTop) window.scrollTo(0, 0);
-        if (keyboardOpen) thread.scrollTop = thread.scrollHeight;
-      });
-    }
+<script type="module">
+import * as webllm from "https://esm.run/@mlc-ai/web-llm";
 
-    $("#composerForm").addEventListener("submit", (event) => { event.preventDefault(); sendMessage(promptInput.value); });
-    promptInput.addEventListener("input", () => { resizeInput(); updateSendState(); });
-    promptInput.addEventListener("focus", () => { syncKeyboardViewport(); setTimeout(syncKeyboardViewport, 250); setTimeout(syncKeyboardViewport, 500); });
-    promptInput.addEventListener("blur", () => { syncKeyboardViewport(); setTimeout(syncKeyboardViewport, 250); setTimeout(syncKeyboardViewport, 500); });
-    promptInput.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (!sendBtn.disabled) sendMessage(promptInput.value); } });
-    $("#instructionsBtn").addEventListener("click", openDrawer); $("#closeDrawerBtn").addEventListener("click", closeDrawer);
-    $("#drawerBackdrop").addEventListener("click", (event) => { if (event.target === $("#drawerBackdrop")) closeDrawer(); });
-    $("#savePromptBtn").addEventListener("click", () => { systemPrompt = $("#systemPromptInput").value.trim(); try { localStorage.setItem(STORE.system, systemPrompt); } catch {} closeDrawer(); toast("Assistant instructions saved."); });
-    $("#resetPromptBtn").addEventListener("click", () => { systemPrompt = ""; $("#systemPromptInput").value = ""; try { localStorage.removeItem(STORE.system); } catch {} toast("Default instructions restored."); });
-    $("#clearBtn").addEventListener("click", clearChat); $("#newChatBtn").addEventListener("click", clearChat);
-    $("#themeBtn").addEventListener("click", () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
-    document.addEventListener("keydown", (event) => { if (event.key === "Escape") { closeDrawer(); $("#errorOverlay").hidden = true; } });
-    window.visualViewport?.addEventListener("resize", syncKeyboardViewport);
-    window.visualViewport?.addEventListener("scroll", syncKeyboardViewport);
-    window.addEventListener("resize", syncKeyboardViewport);
-    window.addEventListener("orientationchange", () => setTimeout(syncKeyboardViewport, 300));
+const MODEL_ID = "Qwen3.5-0.8B-q4f16_1-MLC";
 
-    renderHistory();
-    syncKeyboardViewport();
-    const storedTheme = localStorage.getItem(STORE.theme);
-    applyTheme(storedTheme || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"));
-    if (!navigator.gpu) {
-      $("#engineProgress").hidden = true; $("#modelLabel").textContent = "WebGPU unavailable"; $("#workspaceRuntime").textContent = "Unsupported browser";
-      $("#modelDot").style.background = "var(--danger)"; $("#stageStatus").textContent = "WebGPU is required"; $("#stageStatusRight").textContent = "No model started";
-      const warning = document.createElement("div"); warning.className = "webgpu-banner";
-      warning.innerHTML = "<strong>WebGPU is required.</strong> This browser or device does not expose WebGPU, which Fellow needs to run its private AI model. Try an up-to-date Chrome or Edge browser on a WebGPU-capable device.";
-      thread.prepend(warning); $("#taskText").textContent = "This browser does not provide WebGPU. Use a supported browser and device to run the local model.";
-      updateSendState();
-    } else {
-      const returning = localStorage.getItem(STORE.wasReady) === "1";
-      if (returning) { progressStatus.textContent = "Warming your cached local model…"; setWorkspaceStatus("Warming cached model", true); }
-      startModel(prefersBalancedModel() ? MODEL_BALANCED : MODEL_PRIMARY, false);
+const statusEl = document.getElementById("status");
+const bar = document.getElementById("bar");
+const log = document.getElementById("log");
+const input = document.getElementById("input");
+const send = document.getElementById("send");
+
+const messages = [];
+let engine;
+
+try {
+  if (!navigator.gpu) throw new Error("WebGPU is not available in this browser.");
+
+  engine = await webllm.CreateMLCEngine(MODEL_ID, {
+    initProgressCallback: (p) => {
+      statusEl.textContent = p.text;
+      bar.value = p.progress;
+    },
+  });
+
+  statusEl.textContent = "Ready.";
+  bar.hidden = true;
+  input.disabled = false;
+  send.disabled = false;
+  input.focus();
+} catch (e) {
+  statusEl.textContent = "Error: " + e.message;
+}
+
+async function chat() {
+  const text = input.value.trim();
+  if (!text || !engine) return;
+  input.value = "";
+  input.disabled = true;
+  send.disabled = true;
+
+  messages.push({ role: "user", content: text });
+  log.textContent += "You: " + text + "\n\nAI: ";
+
+  let reply = "";
+  try {
+    const stream = await engine.chat.completions.create({
+      messages,
+      stream: true,
+    });
+    for await (const chunk of stream) {
+      const delta = chunk.choices[0]?.delta?.content || "";
+      reply += delta;
+      log.textContent += delta;
     }
-  </script>
+  } catch (e) {
+    log.textContent += "[error: " + e.message + "]";
+  }
+
+  messages.push({ role: "assistant", content: reply });
+  log.textContent += "\n\n";
+  input.disabled = false;
+  send.disabled = false;
+  input.focus();
+}
+
+send.addEventListener("click", chat);
+input.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") chat();
+});
+</script>
+
 </body>
 </html>
