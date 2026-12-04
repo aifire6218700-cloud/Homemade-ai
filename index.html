@@ -43,6 +43,7 @@ const MODEL_ID = "Qwen3.5-0.8B-q4f16_1-MLC";
 const MODEL_REPO = "https://huggingface.co/mlc-ai/Qwen3.5-0.8B-q4f16_1-MLC/resolve/main/";
 const MAX_HISTORY = 6;
 const MAX_RECOVERIES = 4;
+const MAX_EMPTY_STAR_RETRIES = 2;
 const CONTINUE_PROMPT = "Continue exactly where you stopped. Do not repeat anything and do not add an introduction.";
 
 const $ = (id) => document.getElementById(id);
@@ -93,6 +94,12 @@ function visible(text) {
     .replace(/<think>[\s\S]*$/, "");
 }
 
+// A lone asterisk is a known-looking spurious completion for small local models.
+// Do not let it enter the conversation history; retry the same request instead.
+function isSpuriousStar(text) {
+  return text.trim() === "*";
+}
+
 async function loadEngine() {
   engine = null;
   bar.hidden = false;
@@ -129,30 +136,48 @@ async function runPart(prefix, soFar) {
     msgs.push({ role: "assistant", content: soFar });
     msgs.push({ role: "user", content: CONTINUE_PROMPT });
   }
-  const req = {
-    messages: msgs,
-    stream: true,
-    max_tokens: parseInt($("chunk").value) || 300,
-    temperature: parseFloat($("temp").value),
-    top_p: 0.8,
-    presence_penalty: 1.5,
-  };
-  if (logitBias) req.logit_bias = logitBias;
 
-  let raw = "";
-  let finish = null;
-  try {
-    const stream = await engine.chat.completions.create(req);
-    for await (const chunk of stream) {
-      const c = chunk.choices[0];
-      raw += c?.delta?.content || "";
-      if (c?.finish_reason) finish = c.finish_reason;
-      show(prefix + soFar + visible(raw));
+  for (let attempt = 0; attempt <= MAX_EMPTY_STAR_RETRIES; attempt++) {
+    const retrying = attempt > 0;
+    const req = {
+      messages: retrying
+        ? [...msgs, { role: "user", content: "Answer the request normally. Do not answer with only an asterisk (*)." }]
+        : msgs,
+      stream: true,
+      max_tokens: parseInt($("chunk").value) || 300,
+      // A calmer retry avoids repeating the same degenerate one-token result.
+      temperature: retrying ? 0.25 : parseFloat($("temp").value),
+      top_p: retrying ? 0.9 : 0.8,
+      presence_penalty: retrying ? 0 : 1.5,
+    };
+    if (logitBias) req.logit_bias = logitBias;
+
+    let raw = "";
+    let finish = null;
+    try {
+      const stream = await engine.chat.completions.create(req);
+      for await (const chunk of stream) {
+        const c = chunk.choices[0];
+        raw += c?.delta?.content || "";
+        if (c?.finish_reason) finish = c.finish_reason;
+        // Never display a possible lone-star result; wait for another token or retry.
+        const current = visible(raw);
+        if (!isSpuriousStar(current)) {
+          show(prefix + soFar + current);
+        }
+      }
+    } catch (e) {
+      return { text: visible(raw), finish: "error", error: String(e && e.message ? e.message : e) };
     }
-  } catch (e) {
-    return { text: visible(raw), finish: "error", error: String(e && e.message ? e.message : e) };
+
+    const text = visible(raw);
+    if (!isSpuriousStar(text) || attempt === MAX_EMPTY_STAR_RETRIES) {
+      return { text: isSpuriousStar(text) ? "" : text, finish: finish || "stop" };
+    }
+    show(prefix + soFar + "[retrying an invalid one-character response...]\n");
   }
-  return { text: visible(raw), finish: finish || "stop" };
+
+  return { text: "", finish: "stop" };
 }
 
 async function chat() {
@@ -188,15 +213,15 @@ async function chat() {
       if (!ok) { note = "\n[could not reload the model]"; break; }
       setBusy(true);
       show(prefix + soFar);
-      continue; // retry / continue from what we already have
+      continue;
     }
 
     parts++;
     if (r.finish === "length") {
-      if (!r.text) break; // nothing new, avoid looping
-      continue; // reached the part limit, keep going
+      if (!r.text) break;
+      continue;
     }
-    break; // "stop" or "abort"
+    break;
   }
 
   if (parts >= maxParts && !stopped) {
