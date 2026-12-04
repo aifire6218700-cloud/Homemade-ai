@@ -12,82 +12,185 @@
 <p id="status">Loading model... (first load downloads about 650 MB)</p>
 <progress id="bar" max="1" value="0"></progress>
 
-<pre id="log"></pre>
+<p>
+  System prompt:<br>
+  <textarea id="system" rows="3" cols="60">You are a helpful assistant. Answer directly and briefly in the same language the user writes in. When asked for code, give one small, complete, working file and nothing extra.</textarea>
+</p>
 
 <p>
-  <input id="input" type="text" size="40" placeholder="Type a message" disabled>
+  Max reply tokens: <input id="maxTokens" type="number" value="1024" min="64" max="4096" step="64">
+  Temperature: <input id="temp" type="number" value="0.7" min="0" max="1.5" step="0.1">
+</p>
+
+<p id="thinkInfo"></p>
+
+<p>
+  <textarea id="log" rows="20" cols="60" readonly></textarea>
+</p>
+
+<p>
+  <textarea id="input" rows="3" cols="60" placeholder="Type a message" disabled></textarea><br>
   <button id="send" disabled>Send</button>
+  <button id="stop" disabled>Stop</button>
+  <button id="clear">New chat</button>
 </p>
 
 <script type="module">
 import * as webllm from "https://esm.run/@mlc-ai/web-llm";
 
 const MODEL_ID = "Qwen3.5-0.8B-q4f16_1-MLC";
+const MODEL_REPO = "https://huggingface.co/mlc-ai/Qwen3.5-0.8B-q4f16_1-MLC/resolve/main/";
+const MAX_HISTORY = 6;
 
-const statusEl = document.getElementById("status");
-const bar = document.getElementById("bar");
-const log = document.getElementById("log");
-const input = document.getElementById("input");
-const send = document.getElementById("send");
+const $ = (id) => document.getElementById(id);
+const statusEl = $("status");
+const bar = $("bar");
+const log = $("log");
+const input = $("input");
+const send = $("send");
+const stop = $("stop");
 
-const messages = [];
-let engine;
+let engine = null;
+let messages = [];
+let busy = false;
+let logitBias = null; // bans the <think> token so the model answers directly
 
-try {
-  if (!navigator.gpu) throw new Error("WebGPU is not available in this browser.");
+function setBusy(b) {
+  busy = b;
+  input.disabled = b || !engine;
+  send.disabled = b || !engine;
+  stop.disabled = !b;
+}
 
-  engine = await webllm.CreateMLCEngine(MODEL_ID, {
-    initProgressCallback: (p) => {
-      statusEl.textContent = p.text;
-      bar.value = p.progress;
-    },
-  });
+// Find the token id of "<think>" so we can ban it (small model thinks badly).
+async function findThinkBias() {
+  try {
+    const res = await fetch(MODEL_REPO + "tokenizer_config.json");
+    const cfg = await res.json();
+    const table = cfg.added_tokens_decoder || {};
+    for (const id in table) {
+      if (table[id].content === "<think>") {
+        logitBias = { [id]: -100 };
+        $("thinkInfo").textContent = "Thinking is blocked (token " + id + ").";
+        return;
+      }
+    }
+  } catch (e) {}
+  $("thinkInfo").textContent = "Could not block thinking; any thinking text is hidden instead.";
+}
 
-  statusEl.textContent = "Ready.";
-  bar.hidden = true;
-  input.disabled = false;
-  send.disabled = false;
-  input.focus();
-} catch (e) {
-  statusEl.textContent = "Error: " + e.message;
+// Remove <think>...</think> (and an unfinished <think>... block) from text.
+function visible(text) {
+  return text
+    .replace(/<think>[\s\S]*?<\/think>\s*/g, "")
+    .replace(/<think>[\s\S]*$/, "");
+}
+
+async function loadEngine() {
+  engine = null;
+  bar.hidden = false;
+  bar.value = 0;
+  setBusy(false);
+  if (!navigator.gpu) {
+    statusEl.textContent = "Error: WebGPU is not available in this browser.";
+    return false;
+  }
+  try {
+    engine = await webllm.CreateMLCEngine(MODEL_ID, {
+      initProgressCallback: (p) => {
+        statusEl.textContent = p.text;
+        bar.value = p.progress;
+      },
+    });
+    statusEl.textContent = "Ready.";
+    bar.hidden = true;
+    setBusy(false);
+    input.focus();
+    return true;
+  } catch (e) {
+    statusEl.textContent = "Error loading model: " + e.message;
+    return false;
+  }
+}
+
+async function generate(prefix) {
+  let raw = "";
+  const history = messages.slice(-MAX_HISTORY);
+  const req = {
+    messages: [{ role: "system", content: $("system").value }, ...history],
+    stream: true,
+    max_tokens: parseInt($("maxTokens").value) || 1024,
+    temperature: parseFloat($("temp").value),
+    top_p: 0.8,
+    presence_penalty: 1.5,
+  };
+  if (logitBias) req.logit_bias = logitBias;
+
+  const stream = await engine.chat.completions.create(req);
+  for await (const chunk of stream) {
+    raw += chunk.choices[0]?.delta?.content || "";
+    log.value = prefix + visible(raw);
+    log.scrollTop = log.scrollHeight;
+  }
+  return visible(raw).trim();
 }
 
 async function chat() {
   const text = input.value.trim();
-  if (!text || !engine) return;
+  if (!text || !engine || busy) return;
   input.value = "";
-  input.disabled = true;
-  send.disabled = true;
+  setBusy(true);
 
   messages.push({ role: "user", content: text });
-  log.textContent += "You: " + text + "\n\nAI: ";
+  const prefix = log.value + "You: " + text + "\n\nAI: ";
+  log.value = prefix;
 
   let reply = "";
   try {
-    const stream = await engine.chat.completions.create({
-      messages,
-      stream: true,
-    });
-    for await (const chunk of stream) {
-      const delta = chunk.choices[0]?.delta?.content || "";
-      reply += delta;
-      log.textContent += delta;
-    }
+    reply = await generate(prefix);
   } catch (e) {
-    log.textContent += "[error: " + e.message + "]";
+    const msg = String(e && e.message ? e.message : e);
+    if (/dispose|device|lost|memory/i.test(msg)) {
+      log.value = prefix + "[engine crashed: " + msg + " -- reloading and retrying]";
+      statusEl.textContent = "Reloading model...";
+      const ok = await loadEngine();
+      if (ok) {
+        setBusy(true);
+        try {
+          reply = await generate(prefix);
+        } catch (e2) {
+          log.value = prefix + "[error again: " + e2.message + "]\n[Tip: lower max reply tokens or ask something smaller]";
+          messages.pop();
+        }
+      } else {
+        messages.pop();
+      }
+    } else {
+      log.value = prefix + "[error: " + msg + "]";
+      messages.pop();
+    }
   }
 
-  messages.push({ role: "assistant", content: reply });
-  log.textContent += "\n\n";
-  input.disabled = false;
-  send.disabled = false;
+  if (reply) messages.push({ role: "assistant", content: reply });
+  log.value += "\n\n";
+  log.scrollTop = log.scrollHeight;
+  setBusy(false);
   input.focus();
 }
 
 send.addEventListener("click", chat);
-input.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") chat();
+stop.addEventListener("click", () => { if (engine) engine.interruptGenerate(); });
+$("clear").addEventListener("click", async () => {
+  messages = [];
+  log.value = "";
+  if (engine) { try { await engine.resetChat(); } catch (e) {} }
 });
+input.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); chat(); }
+});
+
+findThinkBias();
+await loadEngine();
 </script>
 
 </body>
