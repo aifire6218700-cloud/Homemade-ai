@@ -9,7 +9,16 @@
 
 <h1>Qwen 3.5 0.8B (WebLLM)</h1>
 
-<p id="status">Loading model... (first load downloads about 650 MB)</p>
+<p>
+  Model:
+  <select id="model">
+    <option value="Qwen3.5-0.8B-q4f16_1-MLC">Qwen 3.5 0.8B</option>
+    <option value="Qwen2.5-Coder-0.5B-Instruct-q4f16_1-MLC">Qwen 2.5 Coder 0.5B (lighter, good for code)</option>
+    <option value="Qwen2.5-1.5B-Instruct-q4f16_1-MLC">Qwen 2.5 1.5B</option>
+  </select>
+</p>
+
+<p id="status">Loading model... (first load downloads the model)</p>
 <progress id="bar" max="1" value="0"></progress>
 
 <p>
@@ -37,7 +46,9 @@
 <script type="module">
 import * as webllm from "https://esm.run/@mlc-ai/web-llm";
 
-const MODEL_ID = "Qwen3.5-0.8B-q4f16_1-MLC";
+let MODEL_ID = "Qwen3.5-0.8B-q4f16_1-MLC";
+try { MODEL_ID = localStorage.getItem("qwen_model") || MODEL_ID; } catch (e) {}
+const THINK_BLOCK = MODEL_ID.includes("Qwen3.5");
 const MAX_HISTORY = 6;
 const MAX_RECOVERIES = 6;
 const MAX_PAGE_RELOADS = 3;
@@ -78,7 +89,7 @@ function buildPrompt(soFar) {
   for (const m of messages.slice(-MAX_HISTORY)) {
     p += "<|im_start|>" + m.role + "\n" + m.content + "<|im_end|>\n";
   }
-  p += "<|im_start|>assistant\n<think>\n\n</think>\n\n" + soFar;
+  p += "<|im_start|>assistant\n" + (THINK_BLOCK ? "<think>\n\n</think>\n\n" : "") + soFar;
   return p;
 }
 
@@ -225,6 +236,15 @@ async function chat() {
   show(prefix);
   await respond(prefix, "");
 }
+
+$("model").value = MODEL_ID;
+$("model").addEventListener("change", () => {
+  try {
+    localStorage.setItem("qwen_model", $("model").value);
+    localStorage.removeItem(SAVE_KEY);
+  } catch (e) {}
+  location.reload();
+});
 
 send.addEventListener("click", chat);
 stop.addEventListener("click", () => {
