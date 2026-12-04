@@ -14,13 +14,13 @@
 
 <p>
   System prompt:<br>
-  <textarea id="system" rows="3" cols="60">You are a helpful assistant. Answer directly and briefly in the same language the user writes in. For any code, HTML, or website request, output the complete working file immediately, preferably inside one code block, with no introduction and no explanation. Never stop after saying that you will make the file.</textarea>
+  <textarea id="system" rows="3" cols="60">You are a helpful assistant. Answer the user's latest request, not a previous request. Do not reuse a previous answer. For any code, HTML, or website request, output the complete working file immediately in one code block, with no introduction or explanation. Never answer a substantive request with only Hello, Hi, or an asterisk.</textarea>
 </p>
 
 <p>
   Tokens per part: <input id="chunk" type="number" value="300" min="64" max="1024" step="32">
   Max parts: <input id="maxParts" type="number" value="10" min="1" max="30">
-  Temperature: <input id="temp" type="number" value="0.7" min="0" max="1.5" step="0.1">
+  Temperature: <input id="temp" type="number" value="0.2" min="0" max="1.5" step="0.1">
 </p>
 
 <p id="thinkInfo"></p>
@@ -43,7 +43,7 @@ const MODEL_ID = "Qwen3.5-0.8B-q4f16_1-MLC";
 const MODEL_REPO = "https://huggingface.co/mlc-ai/Qwen3.5-0.8B-q4f16_1-MLC/resolve/main/";
 const MAX_HISTORY = 6;
 const MAX_RECOVERIES = 4;
-const MAX_EMPTY_STAR_RETRIES = 2;
+const MAX_EMPTY_STAR_RETRIES = 3;
 const CONTINUE_PROMPT = "Continue exactly where you stopped. Do not repeat anything and do not add an introduction.";
 
 const $ = (id) => document.getElementById(id);
@@ -110,6 +110,18 @@ function isIncompleteCodeAnswer(request, answer) {
   return !hasCode && /here is|simple html|i can|i will|make a|create a/i.test(answer);
 }
 
+function isBadGenericAnswer(request, answer) {
+  const a = answer.trim().replace(/[.!?*\s]+$/g, "").toLowerCase();
+  const r = request.trim().toLowerCase();
+  const isGreeting = /^(hi|hello|hey|yo|good morning|good afternoon|good evening)[!.?\s]*$/i.test(r);
+  if (isGreeting) return false;
+  return /^(hi|hello|hey|yo|i am an ai assistant,? created by me|i am an ai assistant)$/.test(a);
+}
+
+function isInvalidAnswer(request, answer) {
+  return isSpuriousStar(answer) || isIncompleteCodeAnswer(request, answer) || isBadGenericAnswer(request, answer);
+}
+
 async function loadEngine() {
   bar.hidden = false;
   bar.value = 0;
@@ -153,16 +165,16 @@ async function runPart(prefix, soFar) {
     const req = {
       messages: retrying
         ? [...msgs, { role: "user", content: codeRequest
-            ? "Output the complete working file now. Do not give an introduction, summary, or promise. Include all HTML/CSS/JavaScript needed in one code block."
-            : "Answer the request normally. Do not answer with only an asterisk (*)." }]
+            ? "Answer the user's actual request now: output the complete working file. Do not give an introduction, summary, promise, Hello, or an asterisk. Include all HTML/CSS/JavaScript needed in one code block."
+            : "Answer the user's latest request directly. Do not say Hello, repeat a previous answer, or answer with only an asterisk. Give the specific answer now." }]
         : msgs,
       stream: true,
       // 300 tokens is often enough for chat, but too small for a complete HTML file.
       max_tokens: codeRequest ? Math.max(parseInt($("chunk").value) || 300, 700) : (parseInt($("chunk").value) || 300),
-      // A calmer retry avoids repeating the same degenerate one-token result.
-      temperature: retrying ? 0.25 : parseFloat($("temp").value),
-      top_p: retrying ? 0.9 : 0.8,
-      presence_penalty: retrying ? 0 : 1.5,
+      // Low randomness and no repetition penalty are more reliable for this small model.
+      temperature: retrying ? 0.1 : (parseFloat($("temp").value) || 0.2),
+      top_p: 0.9,
+      presence_penalty: 0,
     };
     if (logitBias) req.logit_bias = logitBias;
 
@@ -185,14 +197,15 @@ async function runPart(prefix, soFar) {
     }
 
     const text = visible(raw);
-    const badStar = isSpuriousStar(text);
-    const incompleteCode = isIncompleteCodeAnswer(requestText, text);
-    if ((!badStar && !incompleteCode) || attempt === MAX_EMPTY_STAR_RETRIES) {
-      return { text: badStar ? "" : text, finish: finish || "stop" };
+    const invalid = isInvalidAnswer(requestText, text);
+    if (!invalid || attempt === MAX_EMPTY_STAR_RETRIES) {
+      // A blank answer is safer than teaching the next turn that "Hello"
+      // answered the question.
+      return { text: invalid ? "" : text, finish: finish || "stop", invalid };
     }
-    show(prefix + soFar + (incompleteCode
+    show(prefix + soFar + (isIncompleteCodeAnswer(requestText, text)
       ? "[retrying to produce the complete file...]\n"
-      : "[retrying an invalid one-character response...]\n"));
+      : "[retrying because the answer did not address the request...]\n"));
   }
 
   return { text: "", finish: "stop" };
@@ -218,6 +231,11 @@ async function chat() {
   while (parts < maxParts && !stopped) {
     const r = await runPart(prefix, soFar);
     soFar += r.text;
+
+    if (r.invalid) {
+      note = "\n[The model did not produce a valid answer. Press Send to try again.]";
+      break;
+    }
 
     if (r.finish === "error") {
       recoveries++;
