@@ -14,7 +14,7 @@
 
 <p>
   System prompt:<br>
-  <textarea id="system" rows="3" cols="60">You are a helpful assistant. Answer the user's latest request, not a previous request. Do not reuse a previous answer. For any code, HTML, or website request, output the complete working file immediately in one code block, with no introduction or explanation. Never answer a substantive request with only Hello, Hi, or an asterisk.</textarea>
+  <textarea id="system" rows="3" cols="60">You are a helpful assistant. Answer the user's latest request directly and briefly. For code, HTML, or website requests, output the complete working file in one code block with no extra explanation.</textarea>
 </p>
 
 <p>
@@ -118,8 +118,12 @@ function isBadGenericAnswer(request, answer) {
   return /^(hi|hello|hey|yo|i am an ai assistant,? created by me|i am an ai assistant)$/.test(a);
 }
 
+function isPromptLeak(answer) {
+  return /can't answer a substantive request|answer the user's latest request|output the complete working file|do not answer.*asterisk/i.test(answer);
+}
+
 function isInvalidAnswer(request, answer) {
-  return isSpuriousStar(answer) || isIncompleteCodeAnswer(request, answer) || isBadGenericAnswer(request, answer);
+  return isPromptLeak(answer) || isSpuriousStar(answer) || isIncompleteCodeAnswer(request, answer) || isBadGenericAnswer(request, answer) || (!isCodeRequest(request) && hasRepetitionLoop(answer));
 }
 
 function removeRepeatedSentences(text) {
@@ -131,6 +135,20 @@ function removeRepeatedSentences(text) {
     kept.push(key);
   }
   return pieces.filter((piece) => kept.includes(piece.trim().toLowerCase().replace(/\s+/g, " "))).join("").trim();
+}
+
+function normalizeAnswer(text) {
+  return text.replace(/^\s*(assistant|ai)\s*:\s*/i, "").trim();
+}
+
+function hasRepetitionLoop(text) {
+  const pieces = text.match(/[^.!?]+[.!?]+/g) || [];
+  const counts = new Map();
+  for (const piece of pieces) {
+    const key = piece.trim().toLowerCase().replace(/\s+/g, " ");
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  return [...counts.values()].some((count) => count >= 2);
 }
 
 function isDisposedError(error) {
@@ -181,7 +199,9 @@ async function runPart(prefix, soFar) {
   const codeRequest = isCodeRequest(requestText);
   const msgs = [
     { role: "system", content: $("system").value },
-    ...messages.slice(-MAX_HISTORY),
+    ...messages
+      .filter((m) => m.role !== "assistant" || !isPromptLeak(m.content))
+      .slice(-MAX_HISTORY),
   ];
   if (soFar) {
     msgs.push({ role: "assistant", content: soFar });
@@ -193,8 +213,8 @@ async function runPart(prefix, soFar) {
     const req = {
       messages: retrying
         ? [...msgs, { role: "user", content: codeRequest
-            ? "Answer the user's actual request now: output the complete working file. Do not give an introduction, summary, promise, Hello, or an asterisk. Include all HTML/CSS/JavaScript needed in one code block."
-            : "Answer the user's latest request directly. Do not say Hello, repeat a previous answer, or answer with only an asterisk. Give the specific answer now." }]
+            ? "Now provide the complete working file requested by the user in one code block."
+            : "Now provide the specific answer requested by the user in one concise response." }]
         : msgs,
       stream: true,
       // Never continue ordinary chat into another generation: small models
@@ -205,6 +225,7 @@ async function runPart(prefix, soFar) {
       temperature: retrying ? 0.1 : (parseFloat($("temp").value) || 0.2),
       top_p: 0.9,
       presence_penalty: 0,
+      repetition_penalty: retrying ? 1.15 : 1.1,
     };
     if (logitBias) req.logit_bias = logitBias;
 
@@ -218,6 +239,10 @@ async function runPart(prefix, soFar) {
         if (c?.finish_reason) finish = c.finish_reason;
         // Never display a possible lone-star result; wait for another token or retry.
         const current = visible(raw);
+        if (!codeRequest && hasRepetitionLoop(current)) {
+          try { engine.interruptGenerate(); } catch (e) {}
+          break;
+        }
         if (!isSpuriousStar(current)) {
           show(prefix + soFar + current);
         }
@@ -227,7 +252,7 @@ async function runPart(prefix, soFar) {
     }
 
     const text = visible(raw);
-    const cleanedText = codeRequest ? text : removeRepeatedSentences(text);
+    const cleanedText = codeRequest ? text : removeRepeatedSentences(normalizeAnswer(text));
     const invalid = isInvalidAnswer(requestText, cleanedText);
     if (!invalid || attempt === MAX_EMPTY_STAR_RETRIES) {
       // A blank answer is safer than teaching the next turn that "Hello"
