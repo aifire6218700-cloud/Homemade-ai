@@ -23,8 +23,6 @@
   Temperature: <input id="temp" type="number" value="0.7" min="0" max="1.5" step="0.1">
 </p>
 
-<p id="thinkInfo"></p>
-
 <p>
   <textarea id="log" rows="20" cols="60" readonly></textarea>
 </p>
@@ -40,12 +38,10 @@
 import * as webllm from "https://esm.run/@mlc-ai/web-llm";
 
 const MODEL_ID = "Qwen3.5-0.8B-q4f16_1-MLC";
-const MODEL_REPO = "https://huggingface.co/mlc-ai/Qwen3.5-0.8B-q4f16_1-MLC/resolve/main/";
 const MAX_HISTORY = 6;
 const MAX_RECOVERIES = 6;
 const MAX_PAGE_RELOADS = 3;
 const SAVE_KEY = "qwen35_resume";
-const CONTINUE_PROMPT = "Continue exactly where you stopped. Do not repeat anything and do not add an introduction.";
 
 const $ = (id) => document.getElementById(id);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -60,7 +56,6 @@ let engine = null;
 let messages = [];
 let busy = false;
 let stopped = false;
-let logitBias = null;
 let pageReloads = 0;
 
 function setBusy(b) {
@@ -75,26 +70,16 @@ function show(text) {
   log.scrollTop = log.scrollHeight;
 }
 
-async function findThinkBias() {
-  try {
-    const res = await fetch(MODEL_REPO + "tokenizer_config.json");
-    const cfg = await res.json();
-    const table = cfg.added_tokens_decoder || {};
-    for (const id in table) {
-      if (table[id].content === "<think>") {
-        logitBias = { [id]: -100 };
-        $("thinkInfo").textContent = "Thinking is blocked (token " + id + ").";
-        return;
-      }
-    }
-  } catch (e) {}
-  $("thinkInfo").textContent = "Could not block thinking; any thinking text is hidden instead.";
-}
-
-function visible(text) {
-  return text
-    .replace(/<think>[\s\S]*?<\/think>\s*/g, "")
-    .replace(/<think>[\s\S]*$/, "");
+// Build the prompt by hand (ChatML). The assistant turn starts with an EMPTY
+// think block, which is how Qwen 3.5 is meant to be used with thinking off.
+// "soFar" is appended directly, so the model truly continues its own text.
+function buildPrompt(soFar) {
+  let p = "<|im_start|>system\n" + $("system").value + "<|im_end|>\n";
+  for (const m of messages.slice(-MAX_HISTORY)) {
+    p += "<|im_start|>" + m.role + "\n" + m.content + "<|im_end|>\n";
+  }
+  p += "<|im_start|>assistant\n<think>\n\n</think>\n\n" + soFar;
+  return p;
 }
 
 async function loadEngine() {
@@ -123,7 +108,6 @@ async function loadEngine() {
   }
 }
 
-// Free the old (crashed) engine first, then load a fresh one. Retries a few times.
 async function reloadEngine() {
   statusEl.textContent = "Freeing the crashed engine...";
   if (engine) {
@@ -141,41 +125,31 @@ async function reloadEngine() {
 
 // Generates ONE short part. Never throws: returns what it got so far.
 async function runPart(prefix, soFar) {
-  const msgs = [
-    { role: "system", content: $("system").value },
-    ...messages.slice(-MAX_HISTORY),
-  ];
-  if (soFar) {
-    msgs.push({ role: "assistant", content: soFar });
-    msgs.push({ role: "user", content: CONTINUE_PROMPT });
-  }
   const req = {
-    messages: msgs,
+    prompt: buildPrompt(soFar),
     stream: true,
     max_tokens: parseInt($("chunk").value) || 200,
     temperature: parseFloat($("temp").value),
     top_p: 0.8,
-    presence_penalty: 1.5,
+    presence_penalty: 0.5,
   };
-  if (logitBias) req.logit_bias = logitBias;
 
-  let raw = "";
+  let text = "";
   let finish = null;
   try {
-    const stream = await engine.chat.completions.create(req);
+    const stream = await engine.completions.create(req);
     for await (const chunk of stream) {
       const c = chunk.choices[0];
-      raw += c?.delta?.content || "";
+      text += c?.text || "";
       if (c?.finish_reason) finish = c.finish_reason;
-      show(prefix + soFar + visible(raw));
+      show(prefix + soFar + text);
     }
   } catch (e) {
-    return { text: visible(raw), finish: "error", error: String(e && e.message ? e.message : e) };
+    return { text, finish: "error", error: String(e && e.message ? e.message : e) };
   }
-  return { text: visible(raw), finish: finish || "stop" };
+  return { text, finish: finish || "stop" };
 }
 
-// Last resort: save progress, reload the whole page, and resume automatically.
 function saveAndReloadPage(prefix, soFar) {
   try {
     localStorage.setItem(SAVE_KEY, JSON.stringify({
@@ -222,7 +196,7 @@ async function respond(prefix, soFar) {
       if (!r.text) break;
       continue;
     }
-    break;
+    break; // "stop" or "abort"
   }
 
   if (parts >= maxParts && !stopped) {
@@ -267,7 +241,6 @@ input.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); chat(); }
 });
 
-findThinkBias();
 if (await loadEngine()) {
   let saved = null;
   try {
@@ -276,7 +249,6 @@ if (await loadEngine()) {
   } catch (e) {}
 
   if (saved && saved.prefix !== undefined) {
-    // Resume the reply that was interrupted by the page reload.
     messages = saved.messages || [];
     pageReloads = saved.pageReloads || 1;
     stopped = false;
