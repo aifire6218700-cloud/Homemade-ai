@@ -18,7 +18,8 @@
 </p>
 
 <p>
-  Max reply tokens: <input id="maxTokens" type="number" value="1024" min="64" max="4096" step="64">
+  Tokens per part: <input id="chunk" type="number" value="300" min="64" max="1024" step="32">
+  Max parts: <input id="maxParts" type="number" value="10" min="1" max="30">
   Temperature: <input id="temp" type="number" value="0.7" min="0" max="1.5" step="0.1">
 </p>
 
@@ -41,6 +42,8 @@ import * as webllm from "https://esm.run/@mlc-ai/web-llm";
 const MODEL_ID = "Qwen3.5-0.8B-q4f16_1-MLC";
 const MODEL_REPO = "https://huggingface.co/mlc-ai/Qwen3.5-0.8B-q4f16_1-MLC/resolve/main/";
 const MAX_HISTORY = 6;
+const MAX_RECOVERIES = 4;
+const CONTINUE_PROMPT = "Continue exactly where you stopped. Do not repeat anything and do not add an introduction.";
 
 const $ = (id) => document.getElementById(id);
 const statusEl = $("status");
@@ -53,7 +56,8 @@ const stop = $("stop");
 let engine = null;
 let messages = [];
 let busy = false;
-let logitBias = null; // bans the <think> token so the model answers directly
+let stopped = false;
+let logitBias = null;
 
 function setBusy(b) {
   busy = b;
@@ -62,7 +66,11 @@ function setBusy(b) {
   stop.disabled = !b;
 }
 
-// Find the token id of "<think>" so we can ban it (small model thinks badly).
+function show(text) {
+  log.value = text;
+  log.scrollTop = log.scrollHeight;
+}
+
 async function findThinkBias() {
   try {
     const res = await fetch(MODEL_REPO + "tokenizer_config.json");
@@ -79,7 +87,6 @@ async function findThinkBias() {
   $("thinkInfo").textContent = "Could not block thinking; any thinking text is hidden instead.";
 }
 
-// Remove <think>...</think> (and an unfinished <think>... block) from text.
 function visible(text) {
   return text
     .replace(/<think>[\s\S]*?<\/think>\s*/g, "")
@@ -105,7 +112,6 @@ async function loadEngine() {
     statusEl.textContent = "Ready.";
     bar.hidden = true;
     setBusy(false);
-    input.focus();
     return true;
   } catch (e) {
     statusEl.textContent = "Error loading model: " + e.message;
@@ -113,73 +119,104 @@ async function loadEngine() {
   }
 }
 
-async function generate(prefix) {
-  let raw = "";
-  const history = messages.slice(-MAX_HISTORY);
+// Generates ONE short part. Never throws: returns what it got so far.
+async function runPart(prefix, soFar) {
+  const msgs = [
+    { role: "system", content: $("system").value },
+    ...messages.slice(-MAX_HISTORY),
+  ];
+  if (soFar) {
+    msgs.push({ role: "assistant", content: soFar });
+    msgs.push({ role: "user", content: CONTINUE_PROMPT });
+  }
   const req = {
-    messages: [{ role: "system", content: $("system").value }, ...history],
+    messages: msgs,
     stream: true,
-    max_tokens: parseInt($("maxTokens").value) || 1024,
+    max_tokens: parseInt($("chunk").value) || 300,
     temperature: parseFloat($("temp").value),
     top_p: 0.8,
     presence_penalty: 1.5,
   };
   if (logitBias) req.logit_bias = logitBias;
 
-  const stream = await engine.chat.completions.create(req);
-  for await (const chunk of stream) {
-    raw += chunk.choices[0]?.delta?.content || "";
-    log.value = prefix + visible(raw);
-    log.scrollTop = log.scrollHeight;
+  let raw = "";
+  let finish = null;
+  try {
+    const stream = await engine.chat.completions.create(req);
+    for await (const chunk of stream) {
+      const c = chunk.choices[0];
+      raw += c?.delta?.content || "";
+      if (c?.finish_reason) finish = c.finish_reason;
+      show(prefix + soFar + visible(raw));
+    }
+  } catch (e) {
+    return { text: visible(raw), finish: "error", error: String(e && e.message ? e.message : e) };
   }
-  return visible(raw).trim();
+  return { text: visible(raw), finish: finish || "stop" };
 }
 
 async function chat() {
   const text = input.value.trim();
   if (!text || !engine || busy) return;
   input.value = "";
+  stopped = false;
   setBusy(true);
 
   messages.push({ role: "user", content: text });
   const prefix = log.value + "You: " + text + "\n\nAI: ";
-  log.value = prefix;
+  show(prefix);
 
-  let reply = "";
-  try {
-    reply = await generate(prefix);
-  } catch (e) {
-    const msg = String(e && e.message ? e.message : e);
-    if (/dispose|device|lost|memory/i.test(msg)) {
-      log.value = prefix + "[engine crashed: " + msg + " -- reloading and retrying]";
+  let soFar = "";
+  let recoveries = 0;
+  let parts = 0;
+  const maxParts = parseInt($("maxParts").value) || 10;
+  let note = "";
+
+  while (parts < maxParts && !stopped) {
+    const r = await runPart(prefix, soFar);
+    soFar += r.text;
+
+    if (r.finish === "error") {
+      recoveries++;
+      if (recoveries > MAX_RECOVERIES) {
+        note = "\n[stopped after repeated errors: " + r.error + "]";
+        break;
+      }
+      show(prefix + soFar + "\n[" + r.error + " -- reloading model, then continuing]\n");
       statusEl.textContent = "Reloading model...";
       const ok = await loadEngine();
-      if (ok) {
-        setBusy(true);
-        try {
-          reply = await generate(prefix);
-        } catch (e2) {
-          log.value = prefix + "[error again: " + e2.message + "]\n[Tip: lower max reply tokens or ask something smaller]";
-          messages.pop();
-        }
-      } else {
-        messages.pop();
-      }
-    } else {
-      log.value = prefix + "[error: " + msg + "]";
-      messages.pop();
+      if (!ok) { note = "\n[could not reload the model]"; break; }
+      setBusy(true);
+      show(prefix + soFar);
+      continue; // retry / continue from what we already have
     }
+
+    parts++;
+    if (r.finish === "length") {
+      if (!r.text) break; // nothing new, avoid looping
+      continue; // reached the part limit, keep going
+    }
+    break; // "stop" or "abort"
   }
 
-  if (reply) messages.push({ role: "assistant", content: reply });
-  log.value += "\n\n";
-  log.scrollTop = log.scrollHeight;
+  if (parts >= maxParts && !stopped) {
+    note = "\n[reached max parts - type \"continue\" to go on]";
+  }
+
+  soFar = soFar.trim();
+  if (soFar) messages.push({ role: "assistant", content: soFar });
+  else messages.pop();
+
+  show(prefix + soFar + note + "\n\n");
   setBusy(false);
   input.focus();
 }
 
 send.addEventListener("click", chat);
-stop.addEventListener("click", () => { if (engine) engine.interruptGenerate(); });
+stop.addEventListener("click", () => {
+  stopped = true;
+  if (engine) engine.interruptGenerate();
+});
 $("clear").addEventListener("click", async () => {
   messages = [];
   log.value = "";
@@ -190,7 +227,7 @@ input.addEventListener("keydown", (e) => {
 });
 
 findThinkBias();
-await loadEngine();
+if (await loadEngine()) input.focus();
 </script>
 
 </body>
