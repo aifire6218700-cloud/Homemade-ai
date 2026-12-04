@@ -111,7 +111,6 @@ function isIncompleteCodeAnswer(request, answer) {
 }
 
 async function loadEngine() {
-  engine = null;
   bar.hidden = false;
   bar.value = 0;
   setBusy(false);
@@ -226,10 +225,10 @@ async function chat() {
         note = "\n[stopped after repeated errors: " + r.error + "]";
         break;
       }
-      show(prefix + soFar + "\n[" + r.error + " -- reloading model, then continuing]\n");
-      statusEl.textContent = "Reloading model...";
-      const ok = await loadEngine();
-      if (!ok) { note = "\n[could not reload the model]"; break; }
+      // Keep the current engine alive. Reloading here used to discard the
+      // partial HTML and often failed because the model was already loaded.
+      show(prefix + soFar + "\n[" + r.error + " -- retrying in the current model]\n");
+      statusEl.textContent = "Retrying in the current model...";
       setBusy(true);
       show(prefix + soFar);
       continue;
