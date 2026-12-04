@@ -18,8 +18,8 @@
 </p>
 
 <p>
-  Tokens per part: <input id="chunk" type="number" value="300" min="64" max="1024" step="32">
-  Max parts: <input id="maxParts" type="number" value="10" min="1" max="30">
+  Tokens per part: <input id="chunk" type="number" value="200" min="64" max="1024" step="32">
+  Max parts: <input id="maxParts" type="number" value="15" min="1" max="40">
   Temperature: <input id="temp" type="number" value="0.7" min="0" max="1.5" step="0.1">
 </p>
 
@@ -42,10 +42,13 @@ import * as webllm from "https://esm.run/@mlc-ai/web-llm";
 const MODEL_ID = "Qwen3.5-0.8B-q4f16_1-MLC";
 const MODEL_REPO = "https://huggingface.co/mlc-ai/Qwen3.5-0.8B-q4f16_1-MLC/resolve/main/";
 const MAX_HISTORY = 6;
-const MAX_RECOVERIES = 4;
+const MAX_RECOVERIES = 6;
+const MAX_PAGE_RELOADS = 3;
+const SAVE_KEY = "qwen35_resume";
 const CONTINUE_PROMPT = "Continue exactly where you stopped. Do not repeat anything and do not add an introduction.";
 
 const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const statusEl = $("status");
 const bar = $("bar");
 const log = $("log");
@@ -58,6 +61,7 @@ let messages = [];
 let busy = false;
 let stopped = false;
 let logitBias = null;
+let pageReloads = 0;
 
 function setBusy(b) {
   busy = b;
@@ -114,9 +118,25 @@ async function loadEngine() {
     setBusy(false);
     return true;
   } catch (e) {
-    statusEl.textContent = "Error loading model: " + e.message;
+    statusEl.textContent = "Error loading model: " + (e && e.message ? e.message : e);
     return false;
   }
+}
+
+// Free the old (crashed) engine first, then load a fresh one. Retries a few times.
+async function reloadEngine() {
+  statusEl.textContent = "Freeing the crashed engine...";
+  if (engine) {
+    try { await engine.unload(); } catch (e) {}
+  }
+  engine = null;
+  await sleep(1500);
+  for (let i = 0; i < 3; i++) {
+    if (await loadEngine()) return true;
+    try { if (engine) await engine.unload(); } catch (e) {}
+    await sleep(2500);
+  }
+  return false;
 }
 
 // Generates ONE short part. Never throws: returns what it got so far.
@@ -132,7 +152,7 @@ async function runPart(prefix, soFar) {
   const req = {
     messages: msgs,
     stream: true,
-    max_tokens: parseInt($("chunk").value) || 300,
+    max_tokens: parseInt($("chunk").value) || 200,
     temperature: parseFloat($("temp").value),
     top_p: 0.8,
     presence_penalty: 1.5,
@@ -155,21 +175,21 @@ async function runPart(prefix, soFar) {
   return { text: visible(raw), finish: finish || "stop" };
 }
 
-async function chat() {
-  const text = input.value.trim();
-  if (!text || !engine || busy) return;
-  input.value = "";
-  stopped = false;
-  setBusy(true);
+// Last resort: save progress, reload the whole page, and resume automatically.
+function saveAndReloadPage(prefix, soFar) {
+  try {
+    localStorage.setItem(SAVE_KEY, JSON.stringify({
+      prefix, soFar, messages, pageReloads: pageReloads + 1,
+    }));
+  } catch (e) {}
+  show(prefix + soFar + "\n[GPU is stuck - reloading the page and continuing...]");
+  setTimeout(() => location.reload(), 1200);
+}
 
-  messages.push({ role: "user", content: text });
-  const prefix = log.value + "You: " + text + "\n\nAI: ";
-  show(prefix);
-
-  let soFar = "";
+async function respond(prefix, soFar) {
   let recoveries = 0;
   let parts = 0;
-  const maxParts = parseInt($("maxParts").value) || 10;
+  const maxParts = parseInt($("maxParts").value) || 15;
   let note = "";
 
   while (parts < maxParts && !stopped) {
@@ -183,20 +203,26 @@ async function chat() {
         break;
       }
       show(prefix + soFar + "\n[" + r.error + " -- reloading model, then continuing]\n");
-      statusEl.textContent = "Reloading model...";
-      const ok = await loadEngine();
-      if (!ok) { note = "\n[could not reload the model]"; break; }
+      const ok = await reloadEngine();
+      if (!ok) {
+        if (pageReloads < MAX_PAGE_RELOADS) {
+          saveAndReloadPage(prefix, soFar);
+          return;
+        }
+        note = "\n[could not reload the model: " + statusEl.textContent + "]";
+        break;
+      }
       setBusy(true);
       show(prefix + soFar);
-      continue; // retry / continue from what we already have
+      continue;
     }
 
     parts++;
     if (r.finish === "length") {
-      if (!r.text) break; // nothing new, avoid looping
-      continue; // reached the part limit, keep going
+      if (!r.text) break;
+      continue;
     }
-    break; // "stop" or "abort"
+    break;
   }
 
   if (parts >= maxParts && !stopped) {
@@ -212,6 +238,20 @@ async function chat() {
   input.focus();
 }
 
+async function chat() {
+  const text = input.value.trim();
+  if (!text || !engine || busy) return;
+  input.value = "";
+  stopped = false;
+  pageReloads = 0;
+  setBusy(true);
+
+  messages.push({ role: "user", content: text });
+  const prefix = log.value + "You: " + text + "\n\nAI: ";
+  show(prefix);
+  await respond(prefix, "");
+}
+
 send.addEventListener("click", chat);
 stop.addEventListener("click", () => {
   stopped = true;
@@ -220,6 +260,7 @@ stop.addEventListener("click", () => {
 $("clear").addEventListener("click", async () => {
   messages = [];
   log.value = "";
+  try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
   if (engine) { try { await engine.resetChat(); } catch (e) {} }
 });
 input.addEventListener("keydown", (e) => {
@@ -227,7 +268,25 @@ input.addEventListener("keydown", (e) => {
 });
 
 findThinkBias();
-if (await loadEngine()) input.focus();
+if (await loadEngine()) {
+  let saved = null;
+  try {
+    saved = JSON.parse(localStorage.getItem(SAVE_KEY) || "null");
+    localStorage.removeItem(SAVE_KEY);
+  } catch (e) {}
+
+  if (saved && saved.prefix !== undefined) {
+    // Resume the reply that was interrupted by the page reload.
+    messages = saved.messages || [];
+    pageReloads = saved.pageReloads || 1;
+    stopped = false;
+    setBusy(true);
+    show(saved.prefix + saved.soFar);
+    await respond(saved.prefix, saved.soFar);
+  } else {
+    input.focus();
+  }
+}
 </script>
 
 </body>
