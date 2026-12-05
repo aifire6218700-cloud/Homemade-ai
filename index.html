@@ -9,16 +9,7 @@
 
 <h1>Qwen 3.5 0.8B (WebLLM)</h1>
 
-<p>
-  Model:
-  <select id="model">
-    <option value="Qwen3.5-0.8B-q4f16_1-MLC">Qwen 3.5 0.8B</option>
-    <option value="Qwen2.5-Coder-0.5B-Instruct-q4f16_1-MLC">Qwen 2.5 Coder 0.5B (lighter, good for code)</option>
-    <option value="Qwen2.5-1.5B-Instruct-q4f16_1-MLC">Qwen 2.5 1.5B</option>
-  </select>
-</p>
-
-<p id="status">Loading model... (first load downloads the model)</p>
+<p id="status">Loading model... (first load downloads about 650 MB)</p>
 <progress id="bar" max="1" value="0"></progress>
 
 <p>
@@ -39,6 +30,7 @@
 <p>
   <textarea id="input" rows="3" cols="60" placeholder="Type a message" disabled></textarea><br>
   <button id="send" disabled>Send</button>
+  <button id="build" disabled>Big task (step by step)</button>
   <button id="stop" disabled>Stop</button>
   <button id="clear">New chat</button>
 </p>
@@ -46,9 +38,8 @@
 <script type="module">
 import * as webllm from "https://esm.run/@mlc-ai/web-llm";
 
-let MODEL_ID = "Qwen3.5-0.8B-q4f16_1-MLC";
-try { MODEL_ID = localStorage.getItem("qwen_model") || MODEL_ID; } catch (e) {}
-const THINK_BLOCK = MODEL_ID.includes("Qwen3.5");
+const MODEL_ID = "Qwen3.5-0.8B-q4f16_1-MLC";
+const THINK_BLOCK = true;
 const MAX_HISTORY = 6;
 const MAX_RECOVERIES = 6;
 const MAX_PAGE_RELOADS = 3;
@@ -73,6 +64,7 @@ function setBusy(b) {
   busy = b;
   input.disabled = b || !engine;
   send.disabled = b || !engine;
+  $("build").disabled = b || !engine;
   stop.disabled = !b;
 }
 
@@ -223,6 +215,102 @@ async function respond(prefix, soFar) {
   input.focus();
 }
 
+// ---------- Big task mode: plan, then write each step with a SMALL fresh prompt ----------
+function rawPrompt(system, user) {
+  return "<|im_start|>system\n" + system + "<|im_end|>\n<|im_start|>user\n" + user +
+    "<|im_end|>\n<|im_start|>assistant\n" + (THINK_BLOCK ? "<think>\n\n</think>\n\n" : "");
+}
+
+function stripFences(t) {
+  return t.replace(/^\s*```[a-zA-Z]*\n?/, "").replace(/\n?```[\s\S]*$/, "");
+}
+
+async function streamRaw(prompt, maxTokens, onText) {
+  let text = "";
+  let finish = null;
+  try {
+    const stream = await engine.completions.create({
+      prompt, stream: true, max_tokens: maxTokens,
+      temperature: parseFloat($("temp").value), top_p: 0.8, presence_penalty: 0.5,
+    });
+    for await (const chunk of stream) {
+      const c = chunk.choices[0];
+      text += c?.text || "";
+      if (c?.finish_reason) finish = c.finish_reason;
+      onText(text);
+    }
+  } catch (e) {
+    return { text, finish: "error", error: String(e && e.message ? e.message : e) };
+  }
+  return { text, finish: finish || "stop" };
+}
+
+// Same as streamRaw, but reloads the model and retries this step if the GPU crashes.
+async function robustStream(prompt, maxTokens, onText) {
+  for (let i = 0; i <= 3; i++) {
+    const r = await streamRaw(prompt, maxTokens, onText);
+    if (r.finish !== "error" || stopped) return r;
+    statusEl.textContent = "GPU error, reloading model...";
+    if (!(await reloadEngine())) return r;
+    setBusy(true);
+  }
+  return { text: "", finish: "error", error: "too many GPU errors" };
+}
+
+async function buildTask() {
+  const task = input.value.trim();
+  if (!task || !engine || busy) return;
+  input.value = "";
+  stopped = false;
+  setBusy(true);
+
+  const prefix = log.value + "TASK: " + task + "\n\n";
+  show(prefix + "[planning...]");
+
+  // 1) a very short plan
+  const pr = await robustStream(
+    rawPrompt(
+      "You are a planner. Reply with a numbered list of 3 to 5 very short steps. No other text.",
+      "Break this task into 3 to 5 small build steps (one short line each):\n" + task
+    ),
+    120,
+    (t) => show(prefix + "PLAN:\n" + t)
+  );
+  let steps = pr.text.split("\n")
+    .map((l) => l.match(/^\s*\d+[.)]\s*(.+)/))
+    .filter(Boolean)
+    .map((m) => m[1].trim())
+    .slice(0, 6);
+  if (steps.length < 2) steps = ["Write the first part", "Write the middle part", "Write the final part"];
+  const planList = steps.map((s, i) => (i + 1) + ". " + s).join("\n");
+  const label = prefix + "PLAN:\n" + planList + "\n\n--- OUTPUT ---\n";
+
+  // 2) one small request per step; only the END of the code so far is sent back
+  let out = "";
+  let note = "";
+  for (let i = 0; i < steps.length && !stopped; i++) {
+    const user =
+      "Task: " + task + "\n\nPlan:\n" + planList + "\n\n" +
+      (out ? "Code written so far (the end of it):\n" + out.slice(-1200) + "\n\n" : "") +
+      "Now write ONLY step " + (i + 1) + " of " + steps.length + ": " + steps[i] +
+      ". Output only the new code, continuing exactly where the code so far ends. No explanations, no markdown fences.";
+    const r = await robustStream(
+      rawPrompt($("system").value, user),
+      300,
+      (t) => show(label + out + stripFences(t))
+    );
+    if (r.finish === "error") { note = "\n[stopped: " + r.error + "]"; break; }
+    out += stripFences(r.text);
+    if (r.finish !== "length" && !out.endsWith("\n")) out += "\n";
+    try { await engine.resetChat(); } catch (e) {}
+    await sleep(400);
+  }
+
+  show(label + out + note + "\n\n");
+  setBusy(false);
+  input.focus();
+}
+
 async function chat() {
   const text = input.value.trim();
   if (!text || !engine || busy) return;
@@ -237,16 +325,8 @@ async function chat() {
   await respond(prefix, "");
 }
 
-$("model").value = MODEL_ID;
-$("model").addEventListener("change", () => {
-  try {
-    localStorage.setItem("qwen_model", $("model").value);
-    localStorage.removeItem(SAVE_KEY);
-  } catch (e) {}
-  location.reload();
-});
-
 send.addEventListener("click", chat);
+$("build").addEventListener("click", buildTask);
 stop.addEventListener("click", () => {
   stopped = true;
   if (engine) engine.interruptGenerate();
