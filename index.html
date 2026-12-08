@@ -51,8 +51,8 @@ import * as webllm from "https://esm.run/@mlc-ai/web-llm";
 const MODEL_F16 = "Llama-3.2-1B-Instruct-q4f16_1-MLC";
 const MODEL_F32 = "Llama-3.2-1B-Instruct-q4f32_1-MLC";
 const MAX_HISTORY = 8;      // messages the model sees
-const MAX_CHARS = 3000;     // keeps long chats from overflowing memory
-const MAX_REPLY = 220;      // tokens per reply
+const MAX_CHARS = 2500;     // keeps long chats from overflowing memory
+const MAX_REPLY = 400;      // tokens per reply
 const PROFILE_KEY = "companion_profile";
 const CHAT_KEY = "companion_chat";
 const DEFAULTS = { user: "friend", ai: "Fellow", purpose: "general chat and help" };
@@ -65,13 +65,9 @@ let engine = null, profile = null, messages = [], busy = false, loading = false,
 
 // ---------- Prompt: short on purpose, small models lose track of long ones ----------
 function buildSystem(p) {
-  return `You are ${p.ai}, ${p.user}'s friend, texting with them. They want help with: ${p.purpose}.
-Text like a real person: casual, warm, contractions, 1-3 short sentences. React to what they actually said. Have opinions. Don't end every message with a question. No lists, no headings, no "How can I assist you".
-Examples of your style:
-"ugh my day was so long" -> "oof, that sounds draining. what dragged it out?"
-"i finally finished my project!" -> "wait, let's gooo 👍 that's huge. how's it feel?"
-"what should i eat" -> "honestly? eggs on toast. quick and hard to mess up."
-Don't make things up; say you're not sure. Don't write code, just explain the idea. If they're sad or stressed, be gentle with no jokes or emojis. If they might be in danger or want to hurt themselves, tell them kindly to contact emergency services or someone they trust. Refuse harmful or illegal stuff briefly.`;
+  return `You are ${p.ai}, a friendly, helpful chat companion for ${p.user}. They want help with: ${p.purpose}.
+Answer their question directly and clearly first. Sound natural and relaxed, and use contractions. Keep small talk to a sentence or two; give a fuller answer when the question needs it. If you're not sure, say so. Don't write code, just explain the idea.
+If they're upset, be gentle. If they might be in danger or want to hurt themselves, kindly urge them to contact emergency services or someone they trust. Briefly refuse harmful or illegal requests.`;
 }
 
 const isReady = () => !!engine;
@@ -191,7 +187,7 @@ async function sendMessage() {
   try {
     const stream = await engine.chat.completions.create({
       messages: [{ role: "system", content: buildSystem(profile) }, ...recentHistory()],
-      stream: true, max_tokens: MAX_REPLY, temperature: 0.8, top_p: 0.9, frequency_penalty: 0.3,
+      stream: true, max_tokens: MAX_REPLY, temperature: 0.7, top_p: 0.9, frequency_penalty: 0.3,
     });
     for await (const chunk of stream) {
       reply += chunk.choices[0]?.delta?.content || "";
@@ -207,12 +203,9 @@ async function sendMessage() {
   saveChat();
   setBusy(false);
   if (error && !stopped) {
-    // Show the real reason, and reload only after an actual failure.
-    bubble("note", "Error: " + error);
-    const old = engine; engine = null;
-    setBusy(false);
-    try { await old.unload(); } catch (e) {}
-    await loadEngine();
+    // Never reload by itself. Clear the model's cache and let them send again.
+    try { await engine.resetChat(); } catch (e) {}
+    bubble("note", "That one didn't go through, press Send to try again. (" + error + ")");
   }
   input.focus();
 }
