@@ -53,7 +53,9 @@
 import * as webllm from "https://esm.run/@mlc-ai/web-llm";
 
 const MODEL_ID = "Qwen3.5-0.8B-q4f16_1-MLC";
-const THINK_BLOCK = true;
+const THINK_BLOCK = true; // WebGPU model only
+const WASM_MODEL = "onnx-community/Qwen2.5-0.5B-Instruct"; // CPU fallback, no GPU needed
+const TF_URL = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.0";
 const MAX_HISTORY = 6;
 const MAX_RECOVERIES = 6;
 const MAX_PAGE_RELOADS = 3;
@@ -66,6 +68,7 @@ const $ = (id) => document.getElementById(id);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const statusEl = $("status"), bar = $("bar"), chat = $("chat"), input = $("input"), send = $("send"), stop = $("stop");
 
+let backend = "webgpu", tf = null, generator = null, stopper = null;
 let engine = null, profile = null, messages = [], busy = false, stopped = false, pageReloads = 0;
 
 // ---------- Prompt (the user never sees it) ----------
@@ -133,12 +136,13 @@ You are ${A}, a close, helpful AI companion for ${U}. Talk like a real person, n
 Talk like a smart, down-to-earth friend: quick, honest, kind, and never boring.`;
 }
 
+const isReady = () => !!(engine || generator);
 const greeting = (p) => "Hey " + p.user + "! 👋 I'm " + p.ai + ". What's going on today?";
 
 // ---------- UI helpers ----------
 function setBusy(b) {
   busy = b;
-  const off = b || !engine || !profile;
+  const off = b || !isReady() || !profile;
   input.disabled = off; send.disabled = off;
   send.hidden = b; stop.hidden = !b;
   $("clear").disabled = b;
@@ -205,29 +209,61 @@ $("setupForm").addEventListener("submit", (e) => {
 // ---------- Engine management ----------
 async function disposeEngine() {
   const e = engine; engine = null;
+  const g = generator; generator = null;
   if (e) {
     try { e.interruptGenerate(); } catch (err) {}
     try { await e.unload(); } catch (err) {}
   }
+  if (g) { try { await g.dispose(); } catch (err) {} }
 }
-async function loadEngine() {
-  await disposeEngine();
+
+async function loadWasm() {
+  statusEl.textContent = "No usable GPU found. Switching to CPU mode (slower)...";
   bar.hidden = false; bar.value = 0;
-  setBusy(busy);
-  if (!navigator.gpu) { statusEl.textContent = "WebGPU isn't available in this browser."; return false; }
   try {
-    engine = await webllm.CreateMLCEngine(MODEL_ID, {
-      initProgressCallback: (p) => { statusEl.textContent = "Loading " + Math.round(p.progress * 100) + "%"; bar.value = p.progress; },
+    tf = tf || await import(TF_URL);
+    tf.env.allowLocalModels = false;
+    generator = await tf.pipeline("text-generation", WASM_MODEL, {
+      dtype: "q4", device: "wasm",
+      progress_callback: (p) => {
+        if (p.status === "progress" && typeof p.progress === "number") {
+          bar.value = p.progress / 100;
+          statusEl.textContent = "Loading CPU model " + Math.round(p.progress) + "%";
+        }
+      },
     });
-    statusEl.textContent = "Ready";
+    statusEl.textContent = "Ready (CPU mode, replies are slower)";
     bar.hidden = true;
     setBusy(busy);
     return true;
   } catch (e) {
-    engine = null;
+    generator = null;
     statusEl.textContent = "Couldn't load the model: " + (e && e.message ? e.message : e);
     return false;
   }
+}
+
+async function loadEngine() {
+  await disposeEngine();
+  bar.hidden = false; bar.value = 0;
+  setBusy(busy);
+  if (backend === "webgpu") {
+    let adapter = null;
+    try { adapter = navigator.gpu ? await navigator.gpu.requestAdapter() : null; } catch (e) {}
+    if (adapter) {
+      try {
+        engine = await webllm.CreateMLCEngine(MODEL_ID, {
+          initProgressCallback: (p) => { statusEl.textContent = "Loading " + Math.round(p.progress * 100) + "%"; bar.value = p.progress; },
+        });
+        statusEl.textContent = "Ready";
+        bar.hidden = true;
+        setBusy(busy);
+        return true;
+      } catch (e) { engine = null; }
+    }
+    backend = "wasm"; // no GPU adapter or GPU load failed: use the CPU model for good
+  }
+  return loadWasm();
 }
 async function reloadEngine() {
   statusEl.textContent = "Recovering...";
@@ -246,11 +282,31 @@ async function reloadEngine() {
 function buildPrompt(soFar) {
   let p = "<|im_start|>system\n" + buildSystem(profile) + "<|im_end|>\n";
   for (const m of messages.slice(-MAX_HISTORY)) p += "<|im_start|>" + m.role + "\n" + m.content + "<|im_end|>\n";
-  return p + "<|im_start|>assistant\n" + (THINK_BLOCK ? "<think>\n\n</think>\n\n" : "") + soFar;
+  return p + "<|im_start|>assistant\n" + (backend === "webgpu" && THINK_BLOCK ? "<think>\n\n</think>\n\n" : "") + soFar;
 }
 
 async function streamRaw(prompt, maxTokens, onText) {
   let text = "", finish = null;
+  if (backend === "wasm") {
+    if (!generator) return { text, finish: "error", error: "engine not loaded" };
+    let n = 0;
+    const temp = parseFloat($("temp").value);
+    stopper = new tf.InterruptableStoppingCriteria();
+    try {
+      const streamer = new tf.TextStreamer(generator.tokenizer, {
+        skip_prompt: true, skip_special_tokens: true,
+        callback_function: (t) => { text += t; onText(text); },
+        token_callback_function: (tok) => { n += tok.length || 1; },
+      });
+      await generator(prompt, {
+        max_new_tokens: maxTokens, do_sample: temp > 0, temperature: temp > 0 ? temp : undefined,
+        top_p: 0.8, repetition_penalty: 1.1, streamer, stopping_criteria: stopper, return_full_text: false,
+      });
+    } catch (e) {
+      return { text, finish: "error", error: String(e && e.message ? e.message : e) };
+    }
+    return { text, finish: n >= maxTokens ? "length" : "stop" };
+  }
   const eng = engine;
   if (!eng) return { text, finish: "error", error: "engine not loaded" };
   try {
@@ -316,7 +372,7 @@ async function respond(el, soFar) {
 
 async function sendMessage() {
   const text = input.value.trim();
-  if (!text || !engine || busy || !profile) return;
+  if (!text || !isReady() || busy || !profile) return;
   input.value = "";
   stopped = false; pageReloads = 0;
   setBusy(true);
@@ -327,7 +383,7 @@ async function sendMessage() {
 
 // ---------- Events ----------
 send.addEventListener("click", sendMessage);
-stop.addEventListener("click", () => { stopped = true; if (engine) { try { engine.interruptGenerate(); } catch (e) {} } });
+stop.addEventListener("click", () => { stopped = true; if (engine) { try { engine.interruptGenerate(); } catch (e) {} } if (stopper) { try { stopper.interrupt(); } catch (e) {} } });
 input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); } });
 $("clear").addEventListener("click", () => { if (!busy) { $("menu").open = false; startChat(); } });
 $("editAgent").addEventListener("click", () => { if (!busy) { $("menu").open = false; openSetup(); } });
