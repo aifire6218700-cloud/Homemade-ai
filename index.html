@@ -53,8 +53,6 @@ function addLine(name, text) {
   return span;
 }
 
-const isPhone = /Android|iPhone|iPad|iPod|Mobi/i.test(navigator.userAgent) ||
-  (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.userAgent));
 let level = 0;
 
 async function loadModel() {
@@ -64,20 +62,14 @@ async function loadModel() {
   const f16 = adapter.features.has("shader-f16");
   const size = f16 ? "q4f16" : "q4f32";
   const small = `SmolLM2-360M-Instruct-${size}_1-MLC`;
-  const models = isPhone ? [small] : [`Llama-3.2-1B-Instruct-${size}_1-MLC`, small];
+  const models = [`Llama-3.2-1B-Instruct-${size}_1-MLC`, small];
   if (f16) models.push("SmolLM2-135M-Instruct-q0f16-MLC");
 
-  // If the tab crashed while loading last time, start one model lighter
-  try {
-    const crashed = localStorage.getItem("llamaLoading");
-    if (crashed !== null) level = Math.max(level, Number(crashed) + 1);
-  } catch {}
   level = Math.min(level, models.length - 1);
 
   const { CreateMLCEngine } = await import("https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.79/+esm");
   for (; level < models.length; level++) {
     try {
-      try { localStorage.setItem("llamaLoading", level); } catch {}
       engine = await CreateMLCEngine(models[level],
         { initProgressCallback: r => $("status").textContent = r.text },
         { context_window_size: 1024 });
@@ -86,8 +78,6 @@ async function loadModel() {
     } catch (err) {
       if (level === models.length - 1) { level = 0; throw err; }
       $("status").textContent = "That model didn't fit. Trying a lighter one...";
-    } finally {
-      try { localStorage.removeItem("llamaLoading"); } catch {}
     }
   }
 }
