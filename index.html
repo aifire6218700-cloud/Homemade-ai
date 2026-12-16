@@ -3,325 +3,126 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Companion</title>
+<title>Llama Chat</title>
 </head>
 <body>
+<h1>Llama Chat</h1>
 
-<h1 id="title">Companion</h1>
-<p id="status">Loading model...</p>
-<progress id="bar" max="1" value="0"></progress>
+<form id="setup">
+  <p><label>What should the AI be called?<br><input id="ai" required></label></p>
+  <p><label>What's your name?<br><input id="user" required></label></p>
+  <p><label>What do you want help with?<br><textarea id="purpose" rows="3" cols="30" required></textarea></label></p>
+  <p><button id="start">Start chat</button></p>
+</form>
 
-<details id="menu">
-  <summary>Menu</summary>
-  <button id="editAgent">Change agent</button>
-  <button id="clear">New chat</button>
-</details>
+<p id="status"></p>
 
-<div id="setup" hidden>
-  <form id="setupForm">
-    <h2>Set up your agent</h2>
-    <p>Answer three quick questions and your agent will be ready to chat. Skip any you like.</p>
-    <p><label>What's your name?<br><input id="fUser" maxlength="40" autocomplete="given-name"></label></p>
-    <p><label>What should your agent be called?<br><input id="fAi" maxlength="40"></label></p>
-    <p><label>What should it help you with?<br><textarea id="fPurpose" rows="3" maxlength="300" placeholder="Studying, project ideas, venting, just hanging out..."></textarea></label></p>
-    <p id="chips">
-      <button type="button" class="chip">Studying</button>
-      <button type="button" class="chip">Project ideas</button>
-      <button type="button" class="chip">Venting and advice</button>
-      <button type="button" class="chip">Just hanging out</button>
-    </p>
-    <button type="button" id="cancelSetup" hidden>Cancel</button>
-    <button type="submit">Start chatting</button>
+<div id="chat" hidden>
+  <div id="log"></div>
+  <form id="send">
+    <input id="msg" size="30" placeholder="Type a message" autocomplete="off" required>
+    <button id="sendBtn">Send</button>
+    <button type="button" id="stop" disabled>Stop</button>
   </form>
-</div>
-
-<div id="app">
-  <div id="chat"></div>
-  <p>
-    <textarea id="input" rows="2" placeholder="Type a message" disabled></textarea><br>
-    <button id="send" disabled>Send</button>
-    <button id="stop" hidden>Stop</button>
-  </p>
+  <p><button type="button" id="reset">Change setup</button></p>
 </div>
 
 <script type="module">
-import * as webllm from "https://esm.run/@mlc-ai/web-llm@0.2.84";
+const $ = id => document.getElementById(id);
+const FIELDS = ["ai", "user", "purpose"];
+let engine, messages = [];
 
-// Main model. The second ID is the same model for GPUs without shader-f16.
-const MODEL_F16 = "Llama-3.2-1B-Instruct-q4f16_1-MLC";
-const MODEL_F32 = "Llama-3.2-1B-Instruct-q4f32_1-MLC";
-// Backup for devices whose GPU keeps crashing on the main model.
-const SMALL_F16 = "SmolLM2-360M-Instruct-q4f16_1-MLC";
-const SMALL_F32 = "SmolLM2-360M-Instruct-q4f32_1-MLC";
-const MAX_HISTORY = 8;      // messages the model sees
-const MAX_CHARS = 2500;     // keeps long chats from overflowing memory
-const MAX_REPLY = 400;      // tokens per reply
-const PROFILE_KEY = "companion_profile";
-const CHAT_KEY = "companion_chat";
-const DEFAULTS = { user: "friend", ai: "Fellow", purpose: "general chat and help" };
+try {
+  const saved = JSON.parse(localStorage.getItem("llamaSetup") || "{}");
+  FIELDS.forEach(f => $(f).value = saved[f] || "");
+} catch {}
 
-const $ = (id) => document.getElementById(id);
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const statusEl = $("status"), bar = $("bar"), chat = $("chat"), input = $("input"), send = $("send"), stop = $("stop");
-
-let engine = null, profile = null, messages = [], busy = false, loading = false, stopped = false;
-let lost = false, crashes = 0; // lost = the GPU dropped the model
-
-// ---------- Prompt: short on purpose, small models lose track of long ones ----------
-function buildSystem(p) {
-  return `You are ${p.ai}, a helpful assistant for ${p.user}. Help with ${p.purpose}.
+const systemPrompt = p => `You are ${p.ai}, a helpful assistant for ${p.user}. Help with ${p.purpose}.
 Be warm, relaxed, and conversational. Match the user's tone without forcing slang or jokes. Get to the point and keep replies brief unless detail helps. For technical questions, start with a plain-language answer, then use short steps or bullets if they help; define unfamiliar terms and skip needless background. Be honest if you're unsure; ask a quick question when needed. Read jokes, fiction, hypotheticals, and quotes in context. Don't assume distress or wrongdoing, or add unsolicited warnings or canned reassurance.
 Answer everyday questions normally. Briefly refuse requests for instructions that would enable serious illegal acts or physical harm; discuss sensitive topics neutrally. If immediate danger is clear, respond calmly and supportively. Don't write code; explain the idea instead.`;
-}
 
-const isReady = () => !!engine || lost; // when lost, Send reloads it
-const greeting = (p) => "hey " + p.user + "! 👋 what's up?";
-
-// ---------- UI helpers ----------
-function setBusy(b) {
-  busy = b;
-  const off = b || !isReady() || !profile;
-  input.disabled = off; send.disabled = off;
-  send.hidden = b; stop.hidden = !b;
-  $("clear").disabled = b;
-}
-function bubble(role, text) {
+function addLine(name, text) {
   const p = document.createElement("p");
-  if (role !== "note") {
-    const b = document.createElement("b");
-    b.textContent = (role === "user" ? "You" : profile.ai) + ": ";
-    p.appendChild(b);
-  }
-  const el = document.createElement("span");
-  el.textContent = text;
-  p.appendChild(el);
-  chat.appendChild(p);
-  window.scrollTo(0, document.body.scrollHeight);
-  return el;
-}
-function render() {
-  chat.textContent = "";
-  for (const m of messages) bubble(m.role, m.content);
-}
-function saveChat() { try { localStorage.setItem(CHAT_KEY, JSON.stringify(messages)); } catch (e) {} }
-function clean(s, fallback) {
-  s = String(s || "").replace(/<\|[^>]*\|>/g, "").replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
-  return s || fallback;
-}
-function startChat() {
-  messages = [{ role: "assistant", content: greeting(profile) }];
-  saveChat(); render();
+  const b = document.createElement("b");
+  const span = document.createElement("span");
+  b.textContent = name + ": ";
+  span.textContent = text;
+  p.append(b, span);
+  $("log").append(p);
+  p.scrollIntoView({ block: "nearest" });
+  return span;
 }
 
-// ---------- Setup screen ----------
-function openSetup() {
-  $("fUser").value = profile ? profile.user : "";
-  $("fAi").value = profile ? profile.ai : "";
-  $("fPurpose").value = profile ? profile.purpose : "";
-  $("cancelSetup").hidden = !profile;
-  $("setup").hidden = false;
-  $("app").hidden = true;
-  $("fUser").focus();
-}
-$("chips").addEventListener("click", (e) => {
-  if (e.target.classList.contains("chip")) $("fPurpose").value = e.target.textContent;
-});
-$("cancelSetup").addEventListener("click", () => { $("setup").hidden = true; $("app").hidden = false; });
-$("setupForm").addEventListener("submit", (e) => {
-  e.preventDefault();
-  profile = {
-    user: clean($("fUser").value, DEFAULTS.user),
-    ai: clean($("fAi").value, DEFAULTS.ai),
-    purpose: clean($("fPurpose").value, DEFAULTS.purpose),
-  };
-  try { localStorage.setItem(PROFILE_KEY, JSON.stringify(profile)); } catch (e2) {}
-  $("title").textContent = profile.ai;
-  document.title = profile.ai;
-  $("setup").hidden = true;
-  $("app").hidden = false;
-  startChat();
-  setBusy(busy);
-  input.focus();
-});
-
-// ---------- Phone backup: runs on the CPU, for devices WebLLM can't use ----------
-const WORKER_CODE = `
-import { pipeline, TextStreamer, InterruptableStoppingCriteria } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.5";
-let gen;
-const stopper = new InterruptableStoppingCriteria();
-onmessage = async ({ data }) => {
-  try {
-    if (data.type === "stop") return stopper.interrupt();
-    if (data.type === "load") {
-      gen = await pipeline("text-generation", "HuggingFaceTB/SmolLM2-360M-Instruct", {
-        device: "wasm", dtype: "q4",
-        progress_callback: (p) => { if (p.status === "progress" && /onnx/.test(p.file)) postMessage({ type: "progress", value: p.progress / 100 }); },
-      });
-      return postMessage({ type: "ready" });
-    }
-    stopper.reset();
-    const streamer = new TextStreamer(gen.tokenizer, { skip_prompt: true, skip_special_tokens: true, callback_function: (t) => postMessage({ type: "token", text: t }) });
-    await gen(data.messages, { max_new_tokens: data.max_tokens, do_sample: true, temperature: 0.7, top_p: 0.9, repetition_penalty: 1.1, streamer, stopping_criteria: stopper });
-    postMessage({ type: "done" });
-  } catch (e) {
-    postMessage({ type: "error", text: String(e && e.message ? e.message : e) });
-  }
-};`;
-
-// Same shape as the WebLLM engine, so the chat code works with either one.
-function createPhoneEngine(onProgress) {
-  const worker = new Worker(URL.createObjectURL(new Blob([WORKER_CODE], { type: "text/javascript" })), { type: "module" });
-  let handle = () => {};
-  worker.onmessage = (e) => handle(e.data);
-  worker.onerror = (e) => handle({ type: "error", text: e.message || "the phone model failed to start" });
-
-  async function* reply(request) {
-    const queue = [];
-    let wake = () => {};
-    handle = (m) => { queue.push(m); wake(); };
-    worker.postMessage({ type: "generate", messages: request.messages, max_tokens: request.max_tokens });
-    while (true) {
-      if (!queue.length) await new Promise((r) => { wake = r; });
-      const m = queue.shift();
-      if (!m) continue;
-      if (m.type === "done") return;
-      if (m.type === "error") throw new Error(m.text);
-      yield { choices: [{ delta: { content: m.text } }] };
-    }
-  }
-
-  const api = {
-    chat: { completions: { create: async (request) => reply(request) } },
-    interruptGenerate: () => worker.postMessage({ type: "stop" }),
-    resetChat: async () => {},
-    unload: async () => worker.terminate(),
-  };
-  return new Promise((resolve, reject) => {
-    handle = (m) => {
-      if (m.type === "progress") onProgress(m.value);
-      else if (m.type === "ready") resolve(api);
-      else if (m.type === "error") { worker.terminate(); reject(new Error(m.text)); }
-    };
-    worker.postMessage({ type: "load" });
+async function loadModel() {
+  if (engine) return;
+  const adapter = navigator.gpu && await navigator.gpu.requestAdapter();
+  if (!adapter) throw new Error("WebGPU isn't available. Try an up-to-date Chrome or Edge.");
+  const size = adapter.features.has("shader-f16") ? "q4f16" : "q4f32";
+  const { CreateMLCEngine } = await import("https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.79/+esm");
+  engine = await CreateMLCEngine(`Llama-3.2-1B-Instruct-${size}_1-MLC`, {
+    initProgressCallback: r => $("status").textContent = r.text
   });
 }
 
-// ---------- Model ----------
-async function loadEngine() {
-  if (loading) return;
-  loading = true;
-  bar.hidden = false; bar.value = 0;
+$("setup").onsubmit = async e => {
+  e.preventDefault();
+  const p = Object.fromEntries(FIELDS.map(f => [f, $(f).value.trim()]));
+  try { localStorage.setItem("llamaSetup", JSON.stringify(p)); } catch {}
+  $("start").disabled = true;
+  $("status").textContent = "Loading the model. The first time takes a few minutes.";
   try {
-    const adapter = navigator.gpu ? await navigator.gpu.requestAdapter() : null;
-    const onProgress = (v) => { statusEl.textContent = "Loading " + Math.round(v * 100) + "%"; bar.value = v; };
-    // WebLLM needs 32768 here. Many phones only allow 16384.
-    const phone = !adapter || adapter.limits.maxComputeWorkgroupStorageSize < 32768;
-    const small = crashes > 1;
-    if (phone) {
-      engine = await createPhoneEngine(onProgress);
-    } else {
-      const f16 = adapter.features.has("shader-f16");
-      const model = small ? (f16 ? SMALL_F16 : SMALL_F32) : (f16 ? MODEL_F16 : MODEL_F32);
-      engine = await webllm.CreateMLCEngine(model, {
-        initProgressCallback: (p) => onProgress(p.progress),
-      }, { context_window_size: 2048 });
-    }
-    lost = false;
-    statusEl.textContent = phone ? "Ready (phone mode, slower)" : small ? "Ready (smaller model)" : "Ready";
-  } catch (e) {
-    engine = null;
-    statusEl.textContent = "Couldn't load: " + (e && e.message ? e.message : e);
+    await loadModel();
+    messages = [{ role: "system", content: systemPrompt(p) }];
+    $("log").textContent = "";
+    $("setup").hidden = true;
+    $("chat").hidden = false;
+    $("status").textContent = "Ready.";
+    addLine(p.ai, `Hey ${p.user}, what's up?`);
+    $("msg").focus();
+  } catch (err) {
+    $("status").textContent = "Couldn't load: " + err.message;
   }
-  bar.hidden = true;
-  loading = false;
-  setBusy(busy);
-}
+  $("start").disabled = false;
+};
 
-// ---------- Chat ----------
-function recentHistory() {
-  const out = [];
-  let chars = 0;
-  for (let i = messages.length - 1; i >= 0 && out.length < MAX_HISTORY; i--) {
-    const content = messages[i].content.slice(-MAX_CHARS);
-    chars += content.length;
-    if (out.length && chars > MAX_CHARS) break;
-    out.unshift({ role: messages[i].role, content });
-  }
-  return out;
-}
-
-async function sendMessage() {
-  const text = input.value.trim();
-  if (!text || !isReady() || busy || !profile) return;
-  if (lost) {
-    setBusy(true); stop.hidden = true;
-    await loadEngine();
-    setBusy(false);
-    if (lost) return; // reload failed; the status line says why
-  }
-  input.value = "";
-  stopped = false;
-  setBusy(true);
+$("send").onsubmit = async e => {
+  e.preventDefault();
+  const text = $("msg").value.trim();
+  if (!text || $("sendBtn").disabled) return;
+  $("msg").value = "";
+  $("sendBtn").disabled = $("reset").disabled = true;
+  $("stop").disabled = false;
+  addLine($("user").value, text);
+  const out = addLine($("ai").value, "...");
   messages.push({ role: "user", content: text });
-  bubble("user", text);
-  const el = bubble("assistant", "...");
-  let reply = "", error = null;
+  let reply = "";
   try {
+    // Keep the system prompt plus recent turns so the small model doesn't overflow
+    const recent = [messages[0], ...messages.slice(1).slice(-11)];
     const stream = await engine.chat.completions.create({
-      messages: [{ role: "system", content: buildSystem(profile) }, ...recentHistory()],
-      stream: true, max_tokens: MAX_REPLY, temperature: 0.7, top_p: 0.9, frequency_penalty: 0.3,
+      messages: recent, stream: true, temperature: 0.7, max_tokens: 500
     });
     for await (const chunk of stream) {
       reply += chunk.choices[0]?.delta?.content || "";
-      el.textContent = reply;
-      window.scrollTo(0, document.body.scrollHeight);
+      out.textContent = reply;
     }
-  } catch (e) {
-    error = String(e && e.message ? e.message : e);
+    messages.push({ role: "assistant", content: reply });
+  } catch (err) {
+    out.textContent = "Error: " + err.message;
+    messages.pop();
   }
-  reply = reply.trim();
-  if (reply) { messages.push({ role: "assistant", content: reply }); el.textContent = reply; }
-  else { messages.pop(); el.parentNode.remove(); if (!stopped) input.value = text; }
-  saveChat();
-  setBusy(false);
-  if (error && !stopped) {
-    if (/not loaded|device.*lost|disposed|Instance reference|mapAsync|GPUBuffer|unmapped/i.test(error)) {
-      // The GPU dropped the model. Don't reload until they press Send.
-      crashes++;
-      try { await engine.unload(); } catch (e) {}
-      engine = null; lost = true;
-      statusEl.textContent = "Model stopped";
-      setBusy(false);
-      bubble("note", crashes > 1
-        ? "Your graphics chip stopped the model again. Press Send to load a smaller one."
-        : "Your graphics chip stopped the model. Press Send to reload it.");
-    } else {
-      try { await engine.resetChat(); } catch (e) {}
-      bubble("note", "That one didn't go through, press Send to try again. (" + error + ")");
-    }
-  }
-  input.focus();
-}
+  $("sendBtn").disabled = $("reset").disabled = $("stop").disabled = true;
+  $("sendBtn").disabled = $("reset").disabled = false;
+  $("msg").focus();
+};
 
-// ---------- Events ----------
-send.addEventListener("click", sendMessage);
-stop.addEventListener("click", () => { stopped = true; if (engine) engine.interruptGenerate(); });
-input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); } });
-$("clear").addEventListener("click", () => { if (!busy) { $("menu").open = false; startChat(); } });
-$("editAgent").addEventListener("click", () => { if (!busy) { $("menu").open = false; openSetup(); } });
+$("stop").onclick = () => engine.interruptGenerate();
 
-// ---------- Start ----------
-try { profile = JSON.parse(localStorage.getItem(PROFILE_KEY) || "null"); } catch (e) {}
-if (profile) {
-  $("title").textContent = profile.ai; document.title = profile.ai;
-  try { messages = JSON.parse(localStorage.getItem(CHAT_KEY) || "null") || []; } catch (e) {}
-  if (!messages.length) startChat(); else render();
-} else {
-  openSetup(); // first visit: ask what the agent should do
-}
-setBusy(false);
-
-await loadEngine();
+$("reset").onclick = () => {
+  $("chat").hidden = true;
+  $("setup").hidden = false;
+  $("status").textContent = "";
+};
 </script>
 </body>
 </html>
