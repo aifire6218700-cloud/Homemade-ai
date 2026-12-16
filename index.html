@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Fast Browser AI (Streaming)</title>
+  <title>Fast & Crash-Proof Browser AI</title>
   <style>
     body { font-family: system-ui, sans-serif; max-width: 600px; margin: 2rem auto; padding: 0 1rem; }
     textarea, button { width: 100%; padding: 0.75rem; margin-top: 0.5rem; font-size: 1rem; box-sizing: border-box; }
@@ -18,6 +18,86 @@
   <button id="run" disabled>Loading Model...</button>
   <div id="output"></div>
 
+  <script id="worker-code" type="text/plain">
+    self.onmessage = async (e) => {
+      if (e.data.type === "init") {
+        try {
+          const host = ["cdn", "jsdelivr", "net"].join(".");
+          const path = "/npm/@huggingface/transformers@3.4.0/+esm";
+          const { pipeline, TextStreamer, env } = await import("https://" + host + path);
+
+          env.allowLocalModels = false;
+          env.useBrowserCache = true;
+
+          // Prevent duplicate WASM heaps & cap threads on mobile
+          if (env.backends?.onnx?.wasm) {
+            env.backends.onnx.wasm.proxy = false;
+            env.backends.onnx.wasm.numThreads = e.data.isMobile ? 1 : 2;
+          }
+
+          let device = "wasm";
+          if (!e.data.isMobile && "gpu" in navigator) {
+            try {
+              const adapter = await navigator.gpu.requestAdapter();
+              if (adapter) device = "webgpu";
+            } catch (_) {}
+          }
+
+          const modelId = e.data.isMobile
+            ? "HuggingFaceTB/SmolLM2-135M-Instruct"
+            : "HuggingFaceTB/SmolLM2-360M-Instruct";
+
+          self.postMessage({ type: "status", message: "Loading " + modelId.split("/")[1] + " (" + device.toUpperCase() + ")..." });
+
+          self.TextStreamer = TextStreamer;
+          self.generator = await pipeline("text-generation", modelId, {
+            dtype: "q4",
+            device,
+            progress_callback: (info) => {
+              if (info.status === "progress") {
+                self.postMessage({
+                  type: "status",
+                  message: "Downloading " + info.file + ": " + Math.round(info.progress) + "%"
+                });
+              }
+            }
+          });
+
+          self.postMessage({ type: "ready", label: modelId.split("/")[1] + " on " + device.toUpperCase() });
+        } catch (err) {
+          self.postMessage({ type: "error", message: err.message });
+        }
+      }
+
+      if (e.data.type === "generate" && self.generator) {
+        try {
+          const messages = [
+            { role: "system", content: "Reply in 1-2 short sentences." },
+            { role: "user", content: e.data.prompt }
+          ];
+
+          const streamer = new self.TextStreamer(self.generator.tokenizer, {
+            skip_prompt: true,
+            skip_special_tokens: true,
+            callback_function: (token) => {
+              self.postMessage({ type: "token", token });
+            }
+          });
+
+          await self.generator(messages, {
+            max_new_tokens: e.data.isMobile ? 45 : 90,
+            do_sample: false,
+            streamer
+          });
+
+          self.postMessage({ type: "done" });
+        } catch (err) {
+          self.postMessage({ type: "error", message: err.message });
+        }
+      }
+    };
+  </script>
+
   <script type="module">
     const statusEl = document.getElementById("status");
     const promptEl = document.getElementById("prompt");
@@ -25,93 +105,41 @@
     const outputEl = document.getElementById("output");
 
     const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+    const workerCode = document.getElementById("worker-code").textContent;
+    const blob = new Blob([workerCode], { type: "application/javascript" });
+    const worker = new Worker(URL.createObjectURL(blob), { type: "module" });
 
-    async function init() {
-      try {
-        const host = ["cdn", "jsdelivr", "net"].join(".");
-        const path = "/npm/@huggingface/transformers@3.4.0/+esm";
-        const { pipeline, TextStreamer, env } = await import(`https://${host}${path}`);
-
-        env.allowLocalModels = false;
-        env.useBrowserCache = true;
-
-        if (env.backends?.onnx?.wasm) {
-          env.backends.onnx.wasm.proxy = false;
-          env.backends.onnx.wasm.numThreads = isMobile ? 1 : Math.min(4, navigator.hardwareConcurrency || 2);
-        }
-
-        let device = "wasm";
-        if (!isMobile && "gpu" in navigator) {
-          try {
-            const adapter = await navigator.gpu.requestAdapter();
-            if (adapter) device = "webgpu";
-          } catch (_) {}
-        }
-
-        // SmolLM2-135M on mobile (~2-4s total), SmolLM2-360M on desktop (~1-2s on WebGPU)
-        const modelId = isMobile
-          ? "HuggingFaceTB/SmolLM2-135M-Instruct"
-          : "HuggingFaceTB/SmolLM2-360M-Instruct";
-
-        statusEl.textContent = `Loading ${modelId.split("/")[1]} (${device.toUpperCase()})...`;
-
-        const generator = await pipeline("text-generation", modelId, {
-          dtype: "q4",
-          device,
-          progress_callback: (info) => {
-            if (info.status === "progress") {
-              statusEl.textContent = `Downloading ${info.file}: ${Math.round(info.progress)}%`;
-            }
-          }
-        });
-
-        statusEl.textContent = `Ready! (${modelId.split("/")[1]} on ${device.toUpperCase()})`;
+    worker.onmessage = (e) => {
+      const { type, message, label, token } = e.data;
+      if (type === "status") {
+        statusEl.textContent = message;
+      } else if (type === "ready") {
+        statusEl.textContent = `Ready! (${label})`;
         runBtn.disabled = false;
         runBtn.textContent = "Generate";
-
-        runBtn.addEventListener("click", async () => {
-          const prompt = promptEl.value.trim();
-          if (!prompt) return;
-
-          runBtn.disabled = true;
-          runBtn.textContent = "Thinking...";
-          outputEl.textContent = "";
-
-          await new Promise((r) => setTimeout(r, 20));
-
-          try {
-            const messages = [
-              { role: "system", content: "Reply in 1-2 short sentences." },
-              { role: "user", content: prompt }
-            ];
-
-            // Streams tokens live to the screen as each word is generated
-            const streamer = new TextStreamer(generator.tokenizer, {
-              skip_prompt: true,
-              skip_special_tokens: true,
-              callback_function: (token) => {
-                outputEl.textContent += token;
-              }
-            });
-
-            await generator(messages, {
-              max_new_tokens: isMobile ? 45 : 90,
-              do_sample: false, // Greedy decoding is ~25% faster than sampling
-              streamer
-            });
-          } catch (err) {
-            outputEl.textContent = `Error: ${err.message}`;
-          } finally {
-            runBtn.disabled = false;
-            runBtn.textContent = "Generate";
-          }
-        });
-      } catch (err) {
-        statusEl.textContent = `Error: ${err.message}`;
+      } else if (type === "token") {
+        outputEl.textContent += token;
+      } else if (type === "done") {
+        runBtn.disabled = false;
+        runBtn.textContent = "Generate";
+      } else if (type === "error") {
+        statusEl.textContent = `Error: ${message}`;
+        runBtn.disabled = false;
+        runBtn.textContent = "Retry";
       }
-    }
+    };
 
-    init();
+    worker.postMessage({ type: "init", isMobile });
+
+    runBtn.addEventListener("click", () => {
+      const prompt = promptEl.value.trim();
+      if (!prompt) return;
+
+      runBtn.disabled = true;
+      runBtn.textContent = "Thinking...";
+      outputEl.textContent = "";
+      worker.postMessage({ type: "generate", prompt, isMobile });
+    });
   </script>
 </body>
 </html>
