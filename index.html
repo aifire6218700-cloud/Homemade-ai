@@ -3,197 +3,112 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Llama 3.2 1B Local Chat</title>
+  <title>Zero-Server Browser AI</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 600px; margin: 2rem auto; padding: 0 1rem; }
+    textarea, button { width: 100%; padding: 0.75rem; margin-top: 0.5rem; font-size: 1rem; box-sizing: border-box; }
+    #status { font-size: 0.9rem; color: #555; margin-bottom: 1rem; }
+    #output { white-space: pre-wrap; background: #f4f4f4; padding: 1rem; border-radius: 6px; margin-top: 1rem; min-height: 80px; }
+  </style>
 </head>
 <body>
-  <h1>Llama 3.2 1B Local Chat</h1>
-
-  <p id="status">Loading AI engine...</p>
-  <progress id="progress-bar" value="0" max="100"></progress>
-  <span id="progress-text">0%</span>
-
-  <hr />
-
-  <!-- Step 1: Setup Questions -->
-  <section id="setup-section">
-    <p><strong id="question-label">Question 1 of 3: What is the AI's name?</strong></p>
-    <form id="setup-form">
-      <input type="text" id="setup-input" placeholder="e.g., Nova" required autofocus />
-      <button type="submit">Next</button>
-    </form>
-  </section>
-
-  <!-- Step 2: Chat -->
-  <section id="chat-section" hidden>
-    <div id="chat-log" aria-live="polite"></div>
-    <hr />
-    <form id="chat-form">
-      <input type="text" id="chat-input" placeholder="Waiting for download to finish..." disabled required />
-      <button type="submit" id="send-btn" disabled>Send</button>
-    </form>
-  </section>
+  <h2>Browser AI (SmolLM2-135M)</h2>
+  <div id="status">Initializing...</div>
+  <textarea id="prompt" rows="3" placeholder="Ask something short...">Give me 3 fun facts about octopuses.</textarea>
+  <button id="run" disabled>Loading Model...</button>
+  <div id="output"></div>
 
   <script type="module">
-    const questions = [
-      { key: "ai", text: "Question 1 of 3: What is the AI's name?", placeholder: "e.g., Nova" },
-      { key: "user", text: "Question 2 of 3: Who is the user (your name or role)?", placeholder: "e.g., Alex" },
-      { key: "purpose", text: "Question 3 of 3: What should the AI help with?", placeholder: "e.g., brainstorming ideas" }
-    ];
+    const workerCode = `
+      import { pipeline, env } from "https://jsdelivr.net";
 
-    const p = { ai: "", user: "", purpose: "" };
-    let step = 0;
-    let engine = null;
-    let modelReady = false;
-    const messages = [];
+      env.allowLocalModels = false;
+      env.useBrowserCache = true;
+
+      const MODEL_ID = "HuggingFaceTB/SmolLM2-135M-Instruct";
+      let generator = null;
+
+      async function getBestDevice() {
+        if ("gpu" in navigator) {
+          try {
+            const adapter = await navigator.gpu.requestAdapter();
+            if (adapter) return "webgpu";
+          } catch (_) {}
+        }
+        return "wasm";
+      }
+
+      async function init() {
+        const device = await getBestDevice();
+        self.postMessage({ type: "status", message: "Downloading model (" + device.toUpperCase() + ")..." });
+
+        generator = await pipeline("text-generation", MODEL_ID, {
+          dtype: "q4",
+          device,
+          progress_callback: (info) => {
+            if (info.status === "progress") {
+              self.postMessage({
+                type: "status",
+                message: "Downloading " + info.file + ": " + Math.round(info.progress) + "%"
+              });
+            }
+          }
+        });
+
+        self.postMessage({ type: "ready", device });
+      }
+
+      self.addEventListener("message", async (e) => {
+        if (e.data.type !== "generate" || !generator) return;
+
+        const messages = [
+          { role: "system", content: "You are a concise, helpful assistant." },
+          { role: "user", content: e.data.prompt }
+        ];
+
+        const result = await generator(messages, {
+          max_new_tokens: 120,
+          temperature: 0.7,
+          do_sample: true
+        });
+
+        const reply = result[0].generated_text.at(-1).content;
+        self.postMessage({ type: "result", text: reply });
+      });
+
+      init();
+    `;
+
+    const blob = new Blob([workerCode], { type: "application/javascript" });
+    const worker = new Worker(URL.createObjectURL(blob), { type: "module" });
 
     const statusEl = document.getElementById("status");
-    const progressBar = document.getElementById("progress-bar");
-    const progressText = document.getElementById("progress-text");
-    const setupSection = document.getElementById("setup-section");
-    const setupForm = document.getElementById("setup-form");
-    const questionLabel = document.getElementById("question-label");
-    const setupInput = document.getElementById("setup-input");
-    const chatSection = document.getElementById("chat-section");
-    const chatLog = document.getElementById("chat-log");
-    const chatForm = document.getElementById("chat-form");
-    const chatInput = document.getElementById("chat-input");
-    const sendBtn = document.getElementById("send-btn");
+    const promptEl = document.getElementById("prompt");
+    const runBtn = document.getElementById("run");
+    const outputEl = document.getElementById("output");
 
-    setupForm.addEventListener("submit", (e) => {
-      e.preventDefault();
-      const answer = setupInput.value.trim();
-      if (!answer) return;
-
-      p[questions[step].key] = answer;
-      step++;
-
-      if (step < questions.length) {
-        questionLabel.textContent = questions[step].text;
-        setupInput.value = "";
-        setupInput.placeholder = questions[step].placeholder;
-        setupInput.focus();
-      } else {
-        setupSection.hidden = true;
-        chatSection.hidden = false;
-        messages.push({ role: "system", content: buildSystemPrompt() });
-        enableChatIfReady();
+    worker.addEventListener("message", (e) => {
+      const { type, message, device, text } = e.data;
+      if (type === "status") {
+        statusEl.textContent = message;
+      } else if (type === "ready") {
+        statusEl.textContent = `Ready! Running on ${device.toUpperCase()} (cached locally).`;
+        runBtn.disabled = false;
+        runBtn.textContent = "Generate";
+      } else if (type === "result") {
+        outputEl.textContent = text;
+        runBtn.disabled = false;
+        runBtn.textContent = "Generate";
       }
     });
 
-    function buildSystemPrompt() {
-      return `You are ${p.ai}, a helpful assistant for ${p.user}. Help with ${p.purpose}.
-Be warm, relaxed, and conversational. Match the user's tone without forcing slang or jokes. Get to the point and keep replies brief unless detail helps. For technical questions, start with a plain-language answer, then use short steps or bullets if they help; define unfamiliar terms and skip needless background. Be honest if you're unsure; ask a quick question when needed. Read jokes, fiction, hypotheticals, and quotes in context. Don't assume distress or wrongdoing, or add unsolicited warnings or canned reassurance.
-Answer everyday questions normally. Briefly refuse requests for instructions that would enable serious illegal acts or physical harm; discuss sensitive topics neutrally. If immediate danger is clear, respond calmly and supportively. Don't write code; explain the idea instead.`;
-    }
-
-    function enableChatIfReady() {
-      if (modelReady && step >= questions.length) {
-        chatInput.disabled = false;
-        chatInput.placeholder = "Type a message...";
-        sendBtn.disabled = false;
-        chatInput.focus();
-      }
-    }
-
-    async function initWebLLM() {
-      if (!("gpu" in navigator)) {
-        statusEl.textContent = "WebGPU not supported here. Open in Chrome, Edge, or Safari 18+.";
-        return;
-      }
-
-      try {
-        const adapter = await navigator.gpu.requestAdapter();
-        if (!adapter) {
-          statusEl.textContent = "No WebGPU adapter found on this device.";
-          return;
-        }
-
-        const hasF16 = adapter.features.has("shader-f16");
-        const modelId = hasF16
-          ? "Llama-3.2-1B-Instruct-q4f16_1-MLC"
-          : "Llama-3.2-1B-Instruct-q4f32_1-MLC";
-
-        statusEl.textContent = "Fetching WebLLM library...";
-        const cdnBase = ["https://esm", ".run/"].join("");
-        const pkgName = ["@mlc-ai", "/web-llm"].join("");
-        const webllm = await import(cdnBase + pkgName);
-
-        engine = await webllm.CreateMLCEngine(
-          modelId,
-          {
-            initProgressCallback: (report) => {
-              statusEl.textContent = report.text;
-              const pct = Math.round((report.progress || 0) * 100);
-              progressBar.value = pct;
-              progressText.textContent = `${pct}%`;
-            }
-          },
-          {
-            context_window_size: 1024,
-            prefill_chunk_size: 256
-          }
-        );
-
-        modelReady = true;
-        progressBar.value = 100;
-        progressText.textContent = "100%";
-        statusEl.textContent = `Ready (${modelId} loaded).`;
-        enableChatIfReady();
-      } catch (err) {
-        statusEl.textContent = `Error: ${err.message}`;
-      }
-    }
-
-    initWebLLM();
-
-    function appendMessage(sender, text = "") {
-      const pEl = document.createElement("p");
-      const strong = document.createElement("strong");
-      strong.textContent = `${sender}: `;
-      const span = document.createElement("span");
-      span.textContent = text;
-      pEl.append(strong, span);
-      chatLog.appendChild(pEl);
-      return span;
-    }
-
-    chatForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const userText = chatInput.value.trim();
-      if (!userText || !modelReady) return;
-
-      chatInput.value = "";
-      chatInput.disabled = true;
-      sendBtn.disabled = true;
-
-      appendMessage(p.user, userText);
-      messages.push({ role: "user", content: userText });
-
-      const replySpan = appendMessage(p.ai, "...");
-      let fullReply = "";
-
-      try {
-        const stream = await engine.chat.completions.create({
-          messages,
-          stream: true,
-          temperature: 0.7,
-          max_tokens: 256
-        });
-
-        for await (const chunk of stream) {
-          fullReply += chunk.choices[0]?.delta?.content || "";
-          replySpan.textContent = fullReply;
-        }
-
-        messages.push({ role: "assistant", content: fullReply });
-      } catch (err) {
-        replySpan.textContent = `[Error: ${err.message}]`;
-        await engine.resetChat();
-      } finally {
-        chatInput.disabled = false;
-        sendBtn.disabled = false;
-        chatInput.focus();
-      }
+    runBtn.addEventListener("click", () => {
+      const prompt = promptEl.value.trim();
+      if (!prompt) return;
+      runBtn.disabled = true;
+      runBtn.textContent = "Thinking...";
+      outputEl.textContent = "";
+      worker.postMessage({ type: "generate", prompt });
     });
   </script>
 </body>
