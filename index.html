@@ -3,12 +3,24 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Llama 3.2 1B Local Chat</title>
+  <title>Fast Local AI Chat</title>
 </head>
 <body>
-  <h1>Llama 3.2 1B Local Chat</h1>
+  <h1>Fast Local AI Chat</h1>
 
-  <!-- Step 1: Setup Questions -->
+  <!-- Model Picker (Start background download immediately) -->
+  <section id="model-section">
+    <label for="model-select"><strong>Model:</strong></label>
+    <select id="model-select">
+      <option value="Qwen2.5-0.5B-Instruct-q4f16_1-MLC">Qwen 2.5 0.5B (Fastest ~350MB, best for phones/older PCs)</option>
+      <option value="Llama-3.2-1B-Instruct-q4f16_1-MLC">Llama 3.2 1B (Smarter ~650MB, needs ~1GB GPU RAM)</option>
+    </select>
+    <p id="status">Starting download in background...</p>
+  </section>
+
+  <hr />
+
+  <!-- Step 1: Setup Questions (runs while model downloads) -->
   <section id="setup-section">
     <p><strong id="question-label">Question 1 of 3: What is the AI's name?</strong></p>
     <form id="setup-form">
@@ -19,21 +31,16 @@
 
   <!-- Step 2: Chat Interface -->
   <section id="chat-section" hidden>
-    <p id="status">Checking device compatibility...</p>
-    <hr />
     <div id="chat-log" aria-live="polite"></div>
     <hr />
     <form id="chat-form">
-      <input type="text" id="chat-input" placeholder="Type a message..." disabled required />
+      <input type="text" id="chat-input" placeholder="Waiting for model to finish loading..." disabled required />
       <button type="submit" id="send-btn" disabled>Send</button>
     </form>
   </section>
 
   <script type="module">
-    import * as webllm from "https://esm.run/@mlc-ai/web-llm";
-
-    // q4f32_1 works across devices that lack shader-f16 support
-    const MODEL_ID = "Llama-3.2-1B-Instruct-q4f32_1-MLC";
+    import * as webllm from "https://esm.run";
 
     const questions = [
       { key: "ai", text: "Question 1 of 3: What is the AI's name?", placeholder: "e.g., Nova" },
@@ -44,15 +51,16 @@
     const p = { ai: "", user: "", purpose: "" };
     let step = 0;
     let engine = null;
+    let modelReady = false;
     const messages = [];
 
+    const modelSelect = document.getElementById("model-select");
+    const statusEl = document.getElementById("status");
     const setupSection = document.getElementById("setup-section");
     const setupForm = document.getElementById("setup-form");
     const questionLabel = document.getElementById("question-label");
     const setupInput = document.getElementById("setup-input");
-
     const chatSection = document.getElementById("chat-section");
-    const statusEl = document.getElementById("status");
     const chatLog = document.getElementById("chat-log");
     const chatForm = document.getElementById("chat-form");
     const chatInput = document.getElementById("chat-input");
@@ -60,7 +68,59 @@
 
     setupInput.placeholder = questions[0].placeholder;
 
-    setupForm.addEventListener("submit", async (e) => {
+    // Pick f16 if supported (smaller/faster), otherwise fallback to f32
+    async function resolveModelId(baseId) {
+      if (!("gpu" in navigator)) return null;
+      const adapter = await navigator.gpu.requestAdapter();
+      if (!adapter) return null;
+      const hasF16 = adapter.features.has("shader-f16");
+      return hasF16 ? baseId : baseId.replace("q4f16_1", "q4f32_1");
+    }
+
+    async function loadSelectedModel() {
+      modelReady = false;
+      chatInput.disabled = true;
+      sendBtn.disabled = true;
+
+      const modelId = await resolveModelId(modelSelect.value);
+      if (!modelId) {
+        statusEl.textContent = "Error: WebGPU not available. Open in Chrome, Edge, or Safari 18+ over localhost/HTTPS.";
+        return;
+      }
+
+      try {
+        if (!engine) {
+          engine = new webllm.MLCEngine({
+            initProgressCallback: (report) => {
+              statusEl.textContent = report.text;
+            }
+          });
+        }
+        await engine.reload(modelId, {
+          context_window_size: 2048 // Smaller context = much less RAM & faster startup
+        });
+        modelReady = true;
+        statusEl.textContent = `Ready (${modelId} loaded & cached).`;
+        enableChatIfReady();
+      } catch (err) {
+        statusEl.textContent = `Load failed: ${err.message} (Make sure you are running on localhost or HTTPS, not file://)`;
+      }
+    }
+
+    function enableChatIfReady() {
+      if (modelReady && step >= questions.length) {
+        chatInput.disabled = false;
+        chatInput.placeholder = "Type a message...";
+        sendBtn.disabled = false;
+        chatInput.focus();
+      }
+    }
+
+    // Start loading immediately on page open
+    loadSelectedModel();
+    modelSelect.addEventListener("change", loadSelectedModel);
+
+    setupForm.addEventListener("submit", (e) => {
       e.preventDefault();
       const answer = setupInput.value.trim();
       if (!answer) return;
@@ -76,7 +136,8 @@
       } else {
         setupSection.hidden = true;
         chatSection.hidden = false;
-        await initModel();
+        messages.push({ role: "system", content: buildSystemPrompt() });
+        enableChatIfReady();
       }
     });
 
@@ -84,29 +145,6 @@
       return `You are ${p.ai}, a helpful assistant for ${p.user}. Help with ${p.purpose}.
 Be warm, relaxed, and conversational. Match the user's tone without forcing slang or jokes. Get to the point and keep replies brief unless detail helps. For technical questions, start with a plain-language answer, then use short steps or bullets if they help; define unfamiliar terms and skip needless background. Be honest if you're unsure; ask a quick question when needed. Read jokes, fiction, hypotheticals, and quotes in context. Don't assume distress or wrongdoing, or add unsolicited warnings or canned reassurance.
 Answer everyday questions normally. Briefly refuse requests for instructions that would enable serious illegal acts or physical harm; discuss sensitive topics neutrally. If immediate danger is clear, respond calmly and supportively. Don't write code; explain the idea instead.`;
-    }
-
-    async function initModel() {
-      if (!("gpu" in navigator)) {
-        statusEl.textContent = "WebGPU is not supported on this browser or device. Try Chrome, Edge, or Safari 18+.";
-        return;
-      }
-
-      messages.push({ role: "system", content: buildSystemPrompt() });
-
-      try {
-        engine = await webllm.CreateMLCEngine(MODEL_ID, {
-          initProgressCallback: (report) => {
-            statusEl.textContent = report.text;
-          }
-        });
-        statusEl.textContent = `Ready (${p.ai} is online).`;
-        chatInput.disabled = false;
-        sendBtn.disabled = false;
-        chatInput.focus();
-      } catch (err) {
-        statusEl.textContent = `Failed to load model: ${err.message}`;
-      }
     }
 
     function appendMessage(sender, text = "") {
@@ -123,7 +161,7 @@ Answer everyday questions normally. Briefly refuse requests for instructions tha
     chatForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       const userText = chatInput.value.trim();
-      if (!userText || !engine) return;
+      if (!userText || !modelReady) return;
 
       chatInput.value = "";
       chatInput.disabled = true;
@@ -143,8 +181,7 @@ Answer everyday questions normally. Briefly refuse requests for instructions tha
         });
 
         for await (const chunk of stream) {
-          const delta = chunk.choices[0]?.delta?.content || "";
-          fullReply += delta;
+          fullReply += chunk.choices[0]?.delta?.content || "";
           replySpan.textContent = fullReply;
         }
 
