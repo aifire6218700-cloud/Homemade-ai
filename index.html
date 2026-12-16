@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Mobile-Safe Browser AI (SmolLM2-360M)</title>
+  <title>Mobile-Safe Browser AI (Qwen2.5-0.5B)</title>
   <style>
     body { font-family: system-ui, sans-serif; max-width: 600px; margin: 2rem auto; padding: 0 1rem; }
     textarea, button { width: 100%; padding: 0.75rem; margin-top: 0.5rem; font-size: 1rem; box-sizing: border-box; }
@@ -12,78 +12,11 @@
   </style>
 </head>
 <body>
-  <h2>Browser AI (SmolLM2-360M)</h2>
-  <div id="status">Initializing safe worker...</div>
+  <h2>Browser AI (Qwen2.5-0.5B)</h2>
+  <div id="status">Initializing low-memory engine...</div>
   <textarea id="prompt" rows="3" placeholder="Ask something...">Give me 3 fun facts about octopuses.</textarea>
   <button id="run" disabled>Loading Model...</button>
   <div id="output"></div>
-
-  <script id="worker-code" type="text/plain">
-    self.onmessage = async (e) => {
-      if (e.data.type === "init") {
-        try {
-          const host = ["cdn", "jsdelivr", "net"].join(".");
-          const path = "/npm/@huggingface/transformers@3.4.0/+esm";
-          const { pipeline, env } = await import("https://" + host + path);
-
-          env.allowLocalModels = false;
-          env.useBrowserCache = true;
-
-          // Prevent mobile RAM spikes by disabling multi-threaded WASM buffer duplication
-          if (e.data.isMobile && env.backends?.onnx?.wasm) {
-            env.backends.onnx.wasm.numThreads = 1;
-          }
-
-          let device = "wasm";
-          if (!e.data.isMobile && "gpu" in navigator) {
-            try {
-              const adapter = await navigator.gpu.requestAdapter();
-              if (adapter) device = "webgpu";
-            } catch (_) {}
-          }
-
-          self.postMessage({ type: "status", message: "Downloading SmolLM2-360M (" + device.toUpperCase() + ")..." });
-
-          self.generator = await pipeline("text-generation", "HuggingFaceTB/SmolLM2-360M-Instruct", {
-            dtype: "q4",
-            device,
-            progress_callback: (info) => {
-              if (info.status === "progress") {
-                self.postMessage({
-                  type: "status",
-                  message: "Downloading " + info.file + ": " + Math.round(info.progress) + "%"
-                });
-              }
-            }
-          });
-
-          self.postMessage({ type: "ready", device });
-        } catch (err) {
-          self.postMessage({ type: "error", message: err.message });
-        }
-      }
-
-      if (e.data.type === "generate" && self.generator) {
-        try {
-          const messages = [
-            { role: "system", content: "You are a concise, helpful assistant." },
-            { role: "user", content: e.data.prompt }
-          ];
-
-          const result = await self.generator(messages, {
-            max_new_tokens: 150,
-            temperature: 0.7,
-            do_sample: true
-          });
-
-          const reply = result[0].generated_text.at(-1).content;
-          self.postMessage({ type: "result", text: reply });
-        } catch (err) {
-          self.postMessage({ type: "error", message: err.message });
-        }
-      }
-    };
-  </script>
 
   <script type="module">
     const statusEl = document.getElementById("status");
@@ -91,41 +24,89 @@
     const runBtn = document.getElementById("run");
     const outputEl = document.getElementById("output");
 
-    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-    const workerCode = document.getElementById("worker-code").textContent;
-    const blob = new Blob([workerCode], { type: "application/javascript" });
-    const worker = new Worker(URL.createObjectURL(blob), { type: "module" });
+    const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
 
-    worker.onmessage = (e) => {
-      const { type, message, device, text } = e.data;
-      if (type === "status") {
-        statusEl.textContent = message;
-      } else if (type === "ready") {
-        statusEl.textContent = `Ready! Running SmolLM2-360M on ${device.toUpperCase()} (cached).`;
+    async function init() {
+      try {
+        const host = ["cdn", "jsdelivr", "net"].join(".");
+        const path = "/npm/@huggingface/transformers@3.4.0/+esm";
+        const { pipeline, env } = await import(`https://${host}${path}`);
+
+        env.allowLocalModels = false;
+        env.useBrowserCache = true;
+
+        // Critical mobile RAM fixes: disable nested proxy worker & cap WASM threads
+        if (env.backends?.onnx?.wasm) {
+          env.backends.onnx.wasm.proxy = false;
+          env.backends.onnx.wasm.numThreads = isMobile ? 1 : Math.min(4, navigator.hardwareConcurrency || 2);
+        }
+
+        // Only use WebGPU on desktop; mobile WebGPU drivers leak VRAM and crash tabs
+        let device = "wasm";
+        if (!isMobile && "gpu" in navigator) {
+          try {
+            const adapter = await navigator.gpu.requestAdapter();
+            if (adapter) device = "webgpu";
+          } catch (_) {}
+        }
+
+        const modelId = isMobile
+          ? "HuggingFaceTB/SmolLM2-135M-Instruct"
+          : "onnx-community/Qwen2.5-0.5B-Instruct";
+
+        statusEl.textContent = `Loading ${modelId.split("/")[1]} (${device.toUpperCase()})...`;
+
+        const generator = await pipeline("text-generation", modelId, {
+          dtype: "q4",
+          device,
+          progress_callback: (info) => {
+            if (info.status === "progress") {
+              statusEl.textContent = `Downloading ${info.file}: ${Math.round(info.progress)}%`;
+            }
+          }
+        });
+
+        statusEl.textContent = `Ready! (${modelId.split("/")[1]} on ${device.toUpperCase()})`;
         runBtn.disabled = false;
         runBtn.textContent = "Generate";
-      } else if (type === "result") {
-        outputEl.textContent = text;
-        runBtn.disabled = false;
-        runBtn.textContent = "Generate";
-      } else if (type === "error") {
-        statusEl.textContent = `Error: ${message}`;
-        runBtn.disabled = false;
-        runBtn.textContent = "Retry";
+
+        runBtn.addEventListener("click", async () => {
+          const prompt = promptEl.value.trim();
+          if (!prompt) return;
+
+          runBtn.disabled = true;
+          runBtn.textContent = "Thinking...";
+          outputEl.textContent = "";
+
+          // Yield 50ms so the mobile UI updates before WASM locks the thread
+          await new Promise((r) => setTimeout(r, 50));
+
+          try {
+            const messages = [
+              { role: "system", content: "You are a concise, helpful assistant." },
+              { role: "user", content: prompt }
+            ];
+
+            const result = await generator(messages, {
+              max_new_tokens: isMobile ? 90 : 180,
+              temperature: 0.7,
+              do_sample: true
+            });
+
+            outputEl.textContent = result[0].generated_text.at(-1).content;
+          } catch (err) {
+            outputEl.textContent = `Error: ${err.message}`;
+          } finally {
+            runBtn.disabled = false;
+            runBtn.textContent = "Generate";
+          }
+        });
+      } catch (err) {
+        statusEl.textContent = `Error: ${err.message}`;
       }
-    };
+    }
 
-    worker.postMessage({ type: "init", isMobile });
-
-    runBtn.addEventListener("click", () => {
-      const prompt = promptEl.value.trim();
-      if (!prompt) return;
-
-      runBtn.disabled = true;
-      runBtn.textContent = "Thinking...";
-      outputEl.textContent = "";
-      worker.postMessage({ type: "generate", prompt });
-    });
+    init();
   </script>
 </body>
 </html>
