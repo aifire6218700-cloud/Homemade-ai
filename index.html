@@ -19,15 +19,10 @@
   <div id="output"></div>
 
   <script type="module">
-    import { pipeline, env } from "https://jsdelivr.net";
-
     const statusEl = document.getElementById("status");
     const promptEl = document.getElementById("prompt");
     const runBtn = document.getElementById("run");
     const outputEl = document.getElementById("output");
-
-    env.allowLocalModels = false;
-    env.useBrowserCache = true;
 
     const MODEL_ID = "HuggingFaceTB/SmolLM2-135M-Instruct";
     let generator = null;
@@ -44,6 +39,13 @@
 
     async function init() {
       try {
+        const { pipeline, env } = await import(
+          "https://jsdelivr.net"
+        );
+
+        env.allowLocalModels = false;
+        env.useBrowserCache = true;
+
         const device = await getBestDevice();
         statusEl.textContent = `Downloading model (${device.toUpperCase()})...`;
 
