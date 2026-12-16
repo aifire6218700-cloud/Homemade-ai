@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Mobile-Safe Browser AI (Qwen2.5-0.5B)</title>
+  <title>Fast Browser AI (Streaming)</title>
   <style>
     body { font-family: system-ui, sans-serif; max-width: 600px; margin: 2rem auto; padding: 0 1rem; }
     textarea, button { width: 100%; padding: 0.75rem; margin-top: 0.5rem; font-size: 1rem; box-sizing: border-box; }
@@ -12,8 +12,8 @@
   </style>
 </head>
 <body>
-  <h2>Browser AI (Qwen2.5-0.5B)</h2>
-  <div id="status">Initializing low-memory engine...</div>
+  <h2>Fast Browser AI</h2>
+  <div id="status">Initializing engine...</div>
   <textarea id="prompt" rows="3" placeholder="Ask something...">Give me 3 fun facts about octopuses.</textarea>
   <button id="run" disabled>Loading Model...</button>
   <div id="output"></div>
@@ -30,18 +30,16 @@
       try {
         const host = ["cdn", "jsdelivr", "net"].join(".");
         const path = "/npm/@huggingface/transformers@3.4.0/+esm";
-        const { pipeline, env } = await import(`https://${host}${path}`);
+        const { pipeline, TextStreamer, env } = await import(`https://${host}${path}`);
 
         env.allowLocalModels = false;
         env.useBrowserCache = true;
 
-        // Critical mobile RAM fixes: disable nested proxy worker & cap WASM threads
         if (env.backends?.onnx?.wasm) {
           env.backends.onnx.wasm.proxy = false;
           env.backends.onnx.wasm.numThreads = isMobile ? 1 : Math.min(4, navigator.hardwareConcurrency || 2);
         }
 
-        // Only use WebGPU on desktop; mobile WebGPU drivers leak VRAM and crash tabs
         let device = "wasm";
         if (!isMobile && "gpu" in navigator) {
           try {
@@ -50,9 +48,10 @@
           } catch (_) {}
         }
 
+        // SmolLM2-135M on mobile (~2-4s total), SmolLM2-360M on desktop (~1-2s on WebGPU)
         const modelId = isMobile
           ? "HuggingFaceTB/SmolLM2-135M-Instruct"
-          : "onnx-community/Qwen2.5-0.5B-Instruct";
+          : "HuggingFaceTB/SmolLM2-360M-Instruct";
 
         statusEl.textContent = `Loading ${modelId.split("/")[1]} (${device.toUpperCase()})...`;
 
@@ -78,22 +77,28 @@
           runBtn.textContent = "Thinking...";
           outputEl.textContent = "";
 
-          // Yield 50ms so the mobile UI updates before WASM locks the thread
-          await new Promise((r) => setTimeout(r, 50));
+          await new Promise((r) => setTimeout(r, 20));
 
           try {
             const messages = [
-              { role: "system", content: "You are a concise, helpful assistant." },
+              { role: "system", content: "Reply in 1-2 short sentences." },
               { role: "user", content: prompt }
             ];
 
-            const result = await generator(messages, {
-              max_new_tokens: isMobile ? 90 : 180,
-              temperature: 0.7,
-              do_sample: true
+            // Streams tokens live to the screen as each word is generated
+            const streamer = new TextStreamer(generator.tokenizer, {
+              skip_prompt: true,
+              skip_special_tokens: true,
+              callback_function: (token) => {
+                outputEl.textContent += token;
+              }
             });
 
-            outputEl.textContent = result[0].generated_text.at(-1).content;
+            await generator(messages, {
+              max_new_tokens: isMobile ? 45 : 90,
+              do_sample: false, // Greedy decoding is ~25% faster than sampling
+              streamer
+            });
           } catch (err) {
             outputEl.textContent = `Error: ${err.message}`;
           } finally {
