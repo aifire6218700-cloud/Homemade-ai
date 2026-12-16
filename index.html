@@ -24,9 +24,6 @@
     const runBtn = document.getElementById("run");
     const outputEl = document.getElementById("output");
 
-    const MODEL_ID = "HuggingFaceTB/SmolLM2-135M-Instruct";
-    let generator = null;
-
     async function getBestDevice() {
       if ("gpu" in navigator) {
         try {
@@ -39,9 +36,9 @@
 
     async function init() {
       try {
-        const { pipeline, env } = await import(
-          "https://jsdelivr.net"
-        );
+        const host = ["cdn", "jsdelivr", "net"].join(".");
+        const path = "/npm/@huggingface/transformers@3.4.0/+esm";
+        const { pipeline, env } = await import(`https://${host}${path}`);
 
         env.allowLocalModels = false;
         env.useBrowserCache = true;
@@ -49,7 +46,7 @@
         const device = await getBestDevice();
         statusEl.textContent = `Downloading model (${device.toUpperCase()})...`;
 
-        generator = await pipeline("text-generation", MODEL_ID, {
+        const generator = await pipeline("text-generation", "HuggingFaceTB/SmolLM2-135M-Instruct", {
           dtype: "q4",
           device,
           progress_callback: (info) => {
@@ -62,40 +59,40 @@
         statusEl.textContent = `Ready! Running on ${device.toUpperCase()} (cached locally).`;
         runBtn.disabled = false;
         runBtn.textContent = "Generate";
+
+        runBtn.addEventListener("click", async () => {
+          const prompt = promptEl.value.trim();
+          if (!prompt) return;
+
+          runBtn.disabled = true;
+          runBtn.textContent = "Thinking...";
+          outputEl.textContent = "";
+
+          try {
+            const messages = [
+              { role: "system", content: "You are a concise, helpful assistant." },
+              { role: "user", content: prompt }
+            ];
+
+            const result = await generator(messages, {
+              max_new_tokens: 120,
+              temperature: 0.7,
+              do_sample: true
+            });
+
+            outputEl.textContent = result[0].generated_text.at(-1).content;
+          } catch (err) {
+            outputEl.textContent = `Error: ${err.message}`;
+          } finally {
+            runBtn.disabled = false;
+            runBtn.textContent = "Generate";
+          }
+        });
       } catch (err) {
         statusEl.textContent = `Error: ${err.message}`;
         console.error(err);
       }
     }
-
-    runBtn.addEventListener("click", async () => {
-      const prompt = promptEl.value.trim();
-      if (!prompt || !generator) return;
-
-      runBtn.disabled = true;
-      runBtn.textContent = "Thinking...";
-      outputEl.textContent = "";
-
-      try {
-        const messages = [
-          { role: "system", content: "You are a concise, helpful assistant." },
-          { role: "user", content: prompt }
-        ];
-
-        const result = await generator(messages, {
-          max_new_tokens: 120,
-          temperature: 0.7,
-          do_sample: true
-        });
-
-        outputEl.textContent = result[0].generated_text.at(-1).content;
-      } catch (err) {
-        outputEl.textContent = `Error: ${err.message}`;
-      } finally {
-        runBtn.disabled = false;
-        runBtn.textContent = "Generate";
-      }
-    });
 
     init();
   </script>
