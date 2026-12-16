@@ -3,45 +3,43 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Fast Local AI Chat</title>
+  <title>Local AI Chat</title>
 </head>
 <body>
-  <h1>Fast Local AI Chat</h1>
+  <h1>Local AI Chat</h1>
 
-  <!-- Model Picker (Start background download immediately) -->
-  <section id="model-section">
+  <p>
     <label for="model-select"><strong>Model:</strong></label>
     <select id="model-select">
-      <option value="Qwen2.5-0.5B-Instruct-q4f16_1-MLC">Qwen 2.5 0.5B (Fastest ~350MB, best for phones/older PCs)</option>
-      <option value="Llama-3.2-1B-Instruct-q4f16_1-MLC">Llama 3.2 1B (Smarter ~650MB, needs ~1GB GPU RAM)</option>
+      <option value="onnx-community/SmolLM2-360M-Instruct">SmolLM2 360M (Fastest ~250MB, works anywhere)</option>
+      <option value="onnx-community/Qwen2.5-0.5B-Instruct">Qwen 2.5 0.5B (Smarter ~350MB)</option>
+      <option value="onnx-community/Llama-3.2-1B-Instruct-q4f16">Llama 3.2 1B (~700MB)</option>
     </select>
-    <p id="status">Starting download in background...</p>
-  </section>
+  </p>
+  <p id="status">Loading AI engine in background...</p>
 
   <hr />
 
-  <!-- Step 1: Setup Questions (runs while model downloads) -->
+  <!-- Step 1: Setup Questions -->
   <section id="setup-section">
     <p><strong id="question-label">Question 1 of 3: What is the AI's name?</strong></p>
     <form id="setup-form">
-      <input type="text" id="setup-input" required autofocus />
+      <input type="text" id="setup-input" placeholder="e.g., Nova" required autofocus />
       <button type="submit">Next</button>
     </form>
   </section>
 
-  <!-- Step 2: Chat Interface -->
+  <!-- Step 2: Chat -->
   <section id="chat-section" hidden>
     <div id="chat-log" aria-live="polite"></div>
     <hr />
     <form id="chat-form">
-      <input type="text" id="chat-input" placeholder="Waiting for model to finish loading..." disabled required />
+      <input type="text" id="chat-input" placeholder="Waiting for download to finish..." disabled required />
       <button type="submit" id="send-btn" disabled>Send</button>
     </form>
   </section>
 
   <script type="module">
-    import * as webllm from "https://esm.run";
-
     const questions = [
       { key: "ai", text: "Question 1 of 3: What is the AI's name?", placeholder: "e.g., Nova" },
       { key: "user", text: "Question 2 of 3: Who is the user (your name or role)?", placeholder: "e.g., Alex" },
@@ -50,7 +48,7 @@
 
     const p = { ai: "", user: "", purpose: "" };
     let step = 0;
-    let engine = null;
+    let generator = null;
     let modelReady = false;
     const messages = [];
 
@@ -66,60 +64,7 @@
     const chatInput = document.getElementById("chat-input");
     const sendBtn = document.getElementById("send-btn");
 
-    setupInput.placeholder = questions[0].placeholder;
-
-    // Pick f16 if supported (smaller/faster), otherwise fallback to f32
-    async function resolveModelId(baseId) {
-      if (!("gpu" in navigator)) return null;
-      const adapter = await navigator.gpu.requestAdapter();
-      if (!adapter) return null;
-      const hasF16 = adapter.features.has("shader-f16");
-      return hasF16 ? baseId : baseId.replace("q4f16_1", "q4f32_1");
-    }
-
-    async function loadSelectedModel() {
-      modelReady = false;
-      chatInput.disabled = true;
-      sendBtn.disabled = true;
-
-      const modelId = await resolveModelId(modelSelect.value);
-      if (!modelId) {
-        statusEl.textContent = "Error: WebGPU not available. Open in Chrome, Edge, or Safari 18+ over localhost/HTTPS.";
-        return;
-      }
-
-      try {
-        if (!engine) {
-          engine = new webllm.MLCEngine({
-            initProgressCallback: (report) => {
-              statusEl.textContent = report.text;
-            }
-          });
-        }
-        await engine.reload(modelId, {
-          context_window_size: 2048 // Smaller context = much less RAM & faster startup
-        });
-        modelReady = true;
-        statusEl.textContent = `Ready (${modelId} loaded & cached).`;
-        enableChatIfReady();
-      } catch (err) {
-        statusEl.textContent = `Load failed: ${err.message} (Make sure you are running on localhost or HTTPS, not file://)`;
-      }
-    }
-
-    function enableChatIfReady() {
-      if (modelReady && step >= questions.length) {
-        chatInput.disabled = false;
-        chatInput.placeholder = "Type a message...";
-        sendBtn.disabled = false;
-        chatInput.focus();
-      }
-    }
-
-    // Start loading immediately on page open
-    loadSelectedModel();
-    modelSelect.addEventListener("change", loadSelectedModel);
-
+    // 1. Attach form handler FIRST so fields always work immediately
     setupForm.addEventListener("submit", (e) => {
       e.preventDefault();
       const answer = setupInput.value.trim();
@@ -147,6 +92,50 @@ Be warm, relaxed, and conversational. Match the user's tone without forcing slan
 Answer everyday questions normally. Briefly refuse requests for instructions that would enable serious illegal acts or physical harm; discuss sensitive topics neutrally. If immediate danger is clear, respond calmly and supportively. Don't write code; explain the idea instead.`;
     }
 
+    function enableChatIfReady() {
+      if (modelReady && step >= questions.length) {
+        chatInput.disabled = false;
+        chatInput.placeholder = "Type a message...";
+        sendBtn.disabled = false;
+        chatInput.focus();
+      }
+    }
+
+    // 2. Load Transformers.js (works on WebGPU OR regular CPU/WASM on any device)
+    async function loadModel() {
+      modelReady = false;
+      chatInput.disabled = true;
+      sendBtn.disabled = true;
+      const modelId = modelSelect.value;
+      statusEl.textContent = `Downloading ${modelId}...`;
+
+      try {
+        const { pipeline } = await import("https://jsdelivr.net");
+        const device = ("gpu" in navigator) ? "webgpu" : "wasm";
+
+        generator = await pipeline("text-generation", modelId, {
+          dtype: "q4",
+          device,
+          progress_callback: (info) => {
+            if (info.status === "progress" && info.progress) {
+              statusEl.textContent = `Downloading ${info.file}: ${Math.round(info.progress)}%`;
+            } else if (info.status === "ready") {
+              statusEl.textContent = `Ready (${modelId} on ${device.toUpperCase()}).`;
+            }
+          }
+        });
+
+        modelReady = true;
+        statusEl.textContent = `Ready (${modelId} loaded on ${device.toUpperCase()}).`;
+        enableChatIfReady();
+      } catch (err) {
+        statusEl.textContent = `Error: ${err.message}`;
+      }
+    }
+
+    loadModel();
+    modelSelect.addEventListener("change", loadModel);
+
     function appendMessage(sender, text = "") {
       const pEl = document.createElement("p");
       const strong = document.createElement("strong");
@@ -170,22 +159,19 @@ Answer everyday questions normally. Briefly refuse requests for instructions tha
       appendMessage(p.user, userText);
       messages.push({ role: "user", content: userText });
 
-      const replySpan = appendMessage(p.ai, "...");
-      let fullReply = "";
+      const replySpan = appendMessage(p.ai, "Thinking...");
 
       try {
-        const stream = await engine.chat.completions.create({
-          messages,
-          stream: true,
-          temperature: 0.7
+        const output = await generator(messages, {
+          max_new_tokens: 256,
+          temperature: 0.7,
+          do_sample: true
         });
 
-        for await (const chunk of stream) {
-          fullReply += chunk.choices[0]?.delta?.content || "";
-          replySpan.textContent = fullReply;
-        }
-
-        messages.push({ role: "assistant", content: fullReply });
+        const generated = output[0].generated_text;
+        const reply = generated[generated.length - 1].content;
+        replySpan.textContent = reply;
+        messages.push({ role: "assistant", content: reply });
       } catch (err) {
         replySpan.textContent = `[Error: ${err.message}]`;
       } finally {
