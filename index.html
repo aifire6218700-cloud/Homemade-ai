@@ -7,63 +7,77 @@
   <style>
     body { font-family: system-ui, sans-serif; max-width: 600px; margin: 2rem auto; padding: 0 1rem; }
     textarea, button { width: 100%; padding: 0.75rem; margin-top: 0.5rem; font-size: 1rem; box-sizing: border-box; }
-    #status { font-size: 0.9rem; color: #555; margin-bottom: 1rem; }
+    #status { font-size: 0.9rem; color: #555; margin-bottom: 1rem; word-break: break-all; }
     #output { white-space: pre-wrap; background: #f4f4f4; padding: 1rem; border-radius: 6px; margin-top: 1rem; min-height: 80px; }
   </style>
 </head>
 <body>
   <h2>Browser AI (SmolLM2-135M)</h2>
-  <div id="status">Initializing...</div>
+  <div id="status">Loading Transformers.js library...</div>
   <textarea id="prompt" rows="3" placeholder="Ask something short...">Give me 3 fun facts about octopuses.</textarea>
   <button id="run" disabled>Loading Model...</button>
   <div id="output"></div>
 
   <script type="module">
-    const workerCode = `
-      import { pipeline, env } from "https://jsdelivr.net";
+    import { pipeline, env } from "https://jsdelivr.net";
 
-      env.allowLocalModels = false;
-      env.useBrowserCache = true;
+    const statusEl = document.getElementById("status");
+    const promptEl = document.getElementById("prompt");
+    const runBtn = document.getElementById("run");
+    const outputEl = document.getElementById("output");
 
-      const MODEL_ID = "HuggingFaceTB/SmolLM2-135M-Instruct";
-      let generator = null;
+    env.allowLocalModels = false;
+    env.useBrowserCache = true;
 
-      async function getBestDevice() {
-        if ("gpu" in navigator) {
-          try {
-            const adapter = await navigator.gpu.requestAdapter();
-            if (adapter) return "webgpu";
-          } catch (_) {}
-        }
-        return "wasm";
+    const MODEL_ID = "HuggingFaceTB/SmolLM2-135M-Instruct";
+    let generator = null;
+
+    async function getBestDevice() {
+      if ("gpu" in navigator) {
+        try {
+          const adapter = await navigator.gpu.requestAdapter();
+          if (adapter) return "webgpu";
+        } catch (_) {}
       }
+      return "wasm";
+    }
 
-      async function init() {
+    async function init() {
+      try {
         const device = await getBestDevice();
-        self.postMessage({ type: "status", message: "Downloading model (" + device.toUpperCase() + ")..." });
+        statusEl.textContent = `Downloading model (${device.toUpperCase()})...`;
 
         generator = await pipeline("text-generation", MODEL_ID, {
           dtype: "q4",
           device,
           progress_callback: (info) => {
             if (info.status === "progress") {
-              self.postMessage({
-                type: "status",
-                message: "Downloading " + info.file + ": " + Math.round(info.progress) + "%"
-              });
+              statusEl.textContent = `Downloading ${info.file}: ${Math.round(info.progress)}%`;
             }
           }
         });
 
-        self.postMessage({ type: "ready", device });
+        statusEl.textContent = `Ready! Running on ${device.toUpperCase()} (cached locally).`;
+        runBtn.disabled = false;
+        runBtn.textContent = "Generate";
+      } catch (err) {
+        statusEl.textContent = `Error: ${err.message}`;
+        console.error(err);
       }
+    }
 
-      self.addEventListener("message", async (e) => {
-        if (e.data.type !== "generate" || !generator) return;
+    runBtn.addEventListener("click", async () => {
+      const prompt = promptEl.value.trim();
+      if (!prompt || !generator) return;
 
+      runBtn.disabled = true;
+      runBtn.textContent = "Thinking...";
+      outputEl.textContent = "";
+
+      try {
         const messages = [
           { role: "system", content: "You are a concise, helpful assistant." },
-          { role: "user", content: e.data.prompt }
+          { role: "user", content: prompt }
         ];
 
         const result = await generator(messages, {
@@ -72,44 +86,16 @@
           do_sample: true
         });
 
-        const reply = result[0].generated_text.at(-1).content;
-        self.postMessage({ type: "result", text: reply });
-      });
-
-      init();
-    `;
-
-    const blob = new Blob([workerCode], { type: "application/javascript" });
-    const worker = new Worker(URL.createObjectURL(blob), { type: "module" });
-
-    const statusEl = document.getElementById("status");
-    const promptEl = document.getElementById("prompt");
-    const runBtn = document.getElementById("run");
-    const outputEl = document.getElementById("output");
-
-    worker.addEventListener("message", (e) => {
-      const { type, message, device, text } = e.data;
-      if (type === "status") {
-        statusEl.textContent = message;
-      } else if (type === "ready") {
-        statusEl.textContent = `Ready! Running on ${device.toUpperCase()} (cached locally).`;
-        runBtn.disabled = false;
-        runBtn.textContent = "Generate";
-      } else if (type === "result") {
-        outputEl.textContent = text;
+        outputEl.textContent = result[0].generated_text.at(-1).content;
+      } catch (err) {
+        outputEl.textContent = `Error: ${err.message}`;
+      } finally {
         runBtn.disabled = false;
         runBtn.textContent = "Generate";
       }
     });
 
-    runBtn.addEventListener("click", () => {
-      const prompt = promptEl.value.trim();
-      if (!prompt) return;
-      runBtn.disabled = true;
-      runBtn.textContent = "Thinking...";
-      outputEl.textContent = "";
-      worker.postMessage({ type: "generate", prompt });
-    });
+    init();
   </script>
 </body>
 </html>
