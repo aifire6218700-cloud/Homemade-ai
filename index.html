@@ -11,7 +11,7 @@
 <form id="setup">
   <p><label>What should the AI be called?<br><input id="ai" required></label></p>
   <p><label>What's your name?<br><input id="user" required></label></p>
-  <p><label>What do you want help with?<br><textarea id="purpose" rows="3" cols="30" required></textarea></label></p>
+  <p><label>What do you want help with?<br><textarea id="purpose" maxlength="300" rows="3" cols="30" required></textarea></label></p>
   <p><button id="start">Start chat</button></p>
 </form>
 
@@ -20,7 +20,7 @@
 <div id="chat" hidden>
   <div id="log"></div>
   <form id="send">
-    <input id="msg" size="30" placeholder="Type a message" autocomplete="off" required>
+    <input id="msg" size="30" maxlength="600" placeholder="Type a message" autocomplete="off" required>
     <button id="sendBtn">Send</button>
     <button type="button" id="stop" disabled>Stop</button>
   </form>
@@ -53,15 +53,56 @@ function addLine(name, text) {
   return span;
 }
 
+const isPhone = /Android|iPhone|iPad|iPod|Mobi/i.test(navigator.userAgent) ||
+  (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.userAgent));
+let level = 0;
+
 async function loadModel() {
   if (engine) return;
   const adapter = navigator.gpu && await navigator.gpu.requestAdapter();
-  if (!adapter) throw new Error("WebGPU isn't available. Try an up-to-date Chrome or Edge.");
-  const size = adapter.features.has("shader-f16") ? "q4f16" : "q4f32";
+  if (!adapter) throw new Error("WebGPU isn't available. Update your browser (Chrome, or Safari on iOS 26+).");
+  const f16 = adapter.features.has("shader-f16");
+  const size = f16 ? "q4f16" : "q4f32";
+  const small = `SmolLM2-360M-Instruct-${size}_1-MLC`;
+  const models = isPhone ? [small] : [`Llama-3.2-1B-Instruct-${size}_1-MLC`, small];
+  if (f16) models.push("SmolLM2-135M-Instruct-q0f16-MLC");
+
+  // If the tab crashed while loading last time, start one model lighter
+  try {
+    const crashed = localStorage.getItem("llamaLoading");
+    if (crashed !== null) level = Math.max(level, Number(crashed) + 1);
+  } catch {}
+  level = Math.min(level, models.length - 1);
+
   const { CreateMLCEngine } = await import("https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.79/+esm");
-  engine = await CreateMLCEngine(`Llama-3.2-1B-Instruct-${size}_1-MLC`, {
-    initProgressCallback: r => $("status").textContent = r.text
-  });
+  for (; level < models.length; level++) {
+    try {
+      try { localStorage.setItem("llamaLoading", level); } catch {}
+      engine = await CreateMLCEngine(models[level],
+        { initProgressCallback: r => $("status").textContent = r.text },
+        { context_window_size: 1024 });
+      $("status").textContent = "Ready. Using " + models[level].split("-Instruct")[0];
+      break;
+    } catch (err) {
+      if (level === models.length - 1) { level = 0; throw err; }
+      $("status").textContent = "That model didn't fit. Trying a lighter one...";
+    } finally {
+      try { localStorage.removeItem("llamaLoading"); } catch {}
+    }
+  }
+}
+
+// System prompt plus only the newest turns, to stay fast and under the limit
+function recentMessages() {
+  const recent = [];
+  let chars = 0;
+  for (let i = messages.length - 1; i > 0; i--) {
+    chars += messages[i].content.length;
+    if (recent.length && (chars > 1400 || recent.length >= 5)) break;
+    recent.unshift(messages[i]);
+  }
+  while (recent[0].role !== "user") recent.shift();
+  return [messages[0], ...recent];
 }
 
 $("setup").onsubmit = async e => {
@@ -76,7 +117,6 @@ $("setup").onsubmit = async e => {
     $("log").textContent = "";
     $("setup").hidden = true;
     $("chat").hidden = false;
-    $("status").textContent = "Ready.";
     addLine(p.ai, `Hey ${p.user}, what's up?`);
     $("msg").focus();
   } catch (err) {
@@ -97,10 +137,8 @@ $("send").onsubmit = async e => {
   messages.push({ role: "user", content: text });
   let reply = "";
   try {
-    // Keep the system prompt plus recent turns so the small model doesn't overflow
-    const recent = [messages[0], ...messages.slice(1).slice(-11)];
     const stream = await engine.chat.completions.create({
-      messages: recent, stream: true, temperature: 0.7, max_tokens: 500
+      messages: recentMessages(), stream: true, temperature: 0.7, max_tokens: 200
     });
     for await (const chunk of stream) {
       reply += chunk.choices[0]?.delta?.content || "";
@@ -110,8 +148,14 @@ $("send").onsubmit = async e => {
   } catch (err) {
     out.textContent = "Error: " + err.message;
     messages.pop();
+    // Drop the broken engine and reload a lighter one
+    try { await engine.unload(); } catch {}
+    engine = null;
+    level++;
+    try { await loadModel(); out.textContent += " (switched models, send that again)"; }
+    catch (e2) { $("status").textContent = "Couldn't reload: " + e2.message; }
   }
-  $("sendBtn").disabled = $("reset").disabled = $("stop").disabled = true;
+  $("stop").disabled = true;
   $("sendBtn").disabled = $("reset").disabled = false;
   $("msg").focus();
 };
